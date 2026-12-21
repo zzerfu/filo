@@ -34,7 +34,12 @@ struct ArchiveCompressSheet: View {
             return false
         }
         if enableEncryption {
-            return !password.isEmpty && password == confirmPassword
+            return !password.isEmpty
+                && password == confirmPassword
+                && !password.contains("\n")
+                && !password.contains("\r")
+                && !password.contains("\0")
+                && password.utf8.count <= 512
         }
         return true
     }
@@ -62,6 +67,9 @@ struct ArchiveCompressSheet: View {
                                 .font(.caption)
                                 .foregroundStyle(.red)
                         }
+                        Text("提示：系统内置 zip 使用传统 ZipCrypto 加密以兼容访达，高敏感文件建议使用加密磁盘映像（DMG）。密码通过伪终端交互传递，不会暴露在进程命令行参数中。")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                     }
                 }
 
@@ -102,7 +110,7 @@ struct ArchiveCompressSheet: View {
             }
             .padding(12)
         }
-        .frame(width: 460, height: 390)
+        .frame(width: 460, height: 420)
     }
 
     private func compress() {
@@ -120,46 +128,22 @@ struct ArchiveCompressSheet: View {
         errorMessage = nil
         let sources = urls
         let pwd = enableEncryption ? password : nil
+        let scopeToken = SecurityScopeManager.shared.beginAccess(to: sources + [baseDir, dest.deletingLastPathComponent()])
 
         Task.detached(priority: .userInitiated) {
+            defer { scopeToken.endAccess() }
             do {
-                if FileManager.default.fileExists(atPath: dest.path) {
-                    try FileManager.default.removeItem(at: dest)
-                }
-                let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
-                proc.currentDirectoryURL = baseDir
-
-                var args: [String] = ["-r", "-q"]
-                if let pwd, !pwd.isEmpty {
-                    args.append(contentsOf: ["-P", pwd])
-                }
-                args.append(dest.path)
-                for src in sources {
-                    if src.deletingLastPathComponent().standardizedFileURL.path == baseDir.standardizedFileURL.path {
-                        args.append(src.lastPathComponent)
-                    } else {
-                        args.append(src.path)
-                    }
-                }
-                proc.arguments = args
-                let errPipe = Pipe()
-                proc.standardError = errPipe
-                try proc.run()
-                proc.waitUntilExit()
-
-                if proc.terminationStatus == 0 {
-                    await MainActor.run {
-                        isProcessing = false
-                        onCompleted("已创建压缩包：\(dest.lastPathComponent)")
-                        onClose()
-                    }
-                } else {
-                    let errStr = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "zip 退出码 \(proc.terminationStatus)"
-                    await MainActor.run {
-                        isProcessing = false
-                        errorMessage = errStr
-                    }
+                try ArchiveCompressor.compress(
+                    sources: sources,
+                    baseDirectory: baseDir,
+                    destination: dest,
+                    password: pwd
+                )
+                await MainActor.run {
+                    LocalFileIndex.shared.upsert(urls: [dest])
+                    isProcessing = false
+                    onCompleted("已创建压缩包：\(dest.lastPathComponent)")
+                    onClose()
                 }
             } catch {
                 await MainActor.run {

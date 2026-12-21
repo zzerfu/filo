@@ -1,5 +1,66 @@
+import AppKit
+import Combine
 import FiloCore
 import SwiftUI
+
+/// Tracks whether an editable text view currently has focus and whether its undo stack has actions.
+@MainActor
+private final class ActiveTextUndoMonitor: ObservableObject {
+    static let shared = ActiveTextUndoMonitor()
+
+    @Published private(set) var isEditingText = false
+    @Published private(set) var canUndoText = false
+    @Published private(set) var canRedoText = false
+
+    private var tokens: [NSObjectProtocol] = []
+
+    private init() {
+        let names: [Notification.Name] = [
+            NSText.didBeginEditingNotification,
+            NSText.didEndEditingNotification,
+            NSText.didChangeNotification,
+            NSTextView.didChangeSelectionNotification,
+            NSWindow.didBecomeKeyNotification,
+            NSWindow.didResignKeyNotification,
+            .NSUndoManagerDidUndoChange,
+            .NSUndoManagerDidRedoChange,
+            .NSUndoManagerDidCloseUndoGroup
+        ]
+        let center = NotificationCenter.default
+        for name in names {
+            let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.refresh()
+                }
+            }
+            tokens.append(token)
+        }
+        refresh()
+    }
+
+    var activeTextView: NSTextView? {
+        guard let tv = NSApp.keyWindow?.firstResponder as? NSTextView, tv.isEditable else {
+            return nil
+        }
+        return tv
+    }
+
+    func refresh() {
+        let tv = activeTextView
+        let editing = tv != nil
+        let undo = tv?.undoManager?.canUndo == true
+        let redo = tv?.undoManager?.canRedo == true
+        if isEditingText != editing { isEditingText = editing }
+        if canUndoText != undo { canUndoText = undo }
+        if canRedoText != redo { canRedoText = redo }
+    }
+
+    deinit {
+        for token in tokens {
+            NotificationCenter.default.removeObserver(token)
+        }
+    }
+}
 
 extension Notification.Name {
     static let filoFocusSearch = Notification.Name("app.filo.focusSearch")
@@ -11,8 +72,34 @@ struct AppCommands: Commands {
     @ObservedObject var tabManager: TabManager
     @ObservedObject var settings: AppSettings
     @ObservedObject var scopeManager: SecurityScopeManager
+    @ObservedObject private var undoController = FileUndoController.shared
+    @ObservedObject private var textUndo = ActiveTextUndoMonitor.shared
 
     var body: some Commands {
+        CommandGroup(replacing: .undoRedo) {
+            Button(undoMenuTitle) {
+                if let textView = textUndo.activeTextView {
+                    textView.undoManager?.undo()
+                    textUndo.refresh()
+                } else {
+                    undoController.undo()
+                }
+            }
+            .keyboardShortcut("z", modifiers: .command)
+            .disabled(isUndoDisabled)
+
+            Button(redoMenuTitle) {
+                if let textView = textUndo.activeTextView {
+                    textView.undoManager?.redo()
+                    textUndo.refresh()
+                } else {
+                    undoController.redo()
+                }
+            }
+            .keyboardShortcut("z", modifiers: [.command, .shift])
+            .disabled(isRedoDisabled)
+        }
+
         CommandGroup(replacing: .newItem) {
             Button("新建标签页") {
                 _ = tabManager.openNewTab()
@@ -20,15 +107,7 @@ struct AppCommands: Commands {
             .keyboardShortcut("t", modifiers: .command)
 
             Button("新建文件夹") {
-                guard let dir = tabManager.activeTab.location.directoryURL else { return }
-                if let created = try? FileOperations.createNewFolder(in: dir) {
-                    tabManager.activeTab.reload(preservingSelection: false)
-                    let id = created.standardizedFileURL.path
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-                        tabManager.activeTab.selectedItemIDs = [id]
-                        tabManager.activeTab.pendingRenameID = id
-                    }
-                }
+                postTool("newFolder")
             }
             .keyboardShortcut("n", modifiers: [.command, .shift])
 
@@ -189,6 +268,34 @@ struct AppCommands: Commands {
 
             Button("导入访达收藏") { postTool("importFinder") }
         }
+    }
+
+    private var undoMenuTitle: String {
+        if textUndo.isEditingText || undoController.undoActionName.isEmpty {
+            return "撤销"
+        }
+        return "撤销 \(undoController.undoActionName)"
+    }
+
+    private var redoMenuTitle: String {
+        if textUndo.isEditingText || undoController.redoActionName.isEmpty {
+            return "重做"
+        }
+        return "重做 \(undoController.redoActionName)"
+    }
+
+    private var isUndoDisabled: Bool {
+        if textUndo.isEditingText {
+            return !textUndo.canUndoText
+        }
+        return !undoController.canUndo || undoController.isPerforming
+    }
+
+    private var isRedoDisabled: Bool {
+        if textUndo.isEditingText {
+            return !textUndo.canRedoText
+        }
+        return !undoController.canRedo || undoController.isPerforming
     }
 
     private func postTool(_ id: String) {

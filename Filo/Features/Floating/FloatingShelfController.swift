@@ -11,6 +11,11 @@ final class FloatingShelfController: NSObject {
     private var panel: NSPanel?
     private var statusItem: NSStatusItem?
     private var globalMouseMonitor: Any?
+    private var screenObserver: NSObjectProtocol?
+    private var cachedScreenFrames: [NSRect] = []
+    private var lastMouseCheckTime: CFTimeInterval = 0
+    private let mouseCheckInterval: CFTimeInterval = 0.05 // ~20 Hz throttle
+    private var pendingEdgeCheckWorkItem: DispatchWorkItem?
     private var dwellWorkItem: DispatchWorkItem?
     private var isPinned = false
     private var cancellables: Set<AnyCancellable> = []
@@ -20,6 +25,19 @@ final class FloatingShelfController: NSObject {
     var onTriggerLightningSearch: (() -> Void)?
 
     func start(settings: AppSettings) {
+        refreshCachedScreenFrames()
+        if screenObserver == nil {
+            screenObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didChangeScreenParametersNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.refreshCachedScreenFrames()
+                }
+            }
+        }
+
         updateMenuBarItem(visible: settings.showMenuBarIcon)
         updateEdgeMonitor(enabled: settings.floatingShelfEnabled)
 
@@ -36,15 +54,26 @@ final class FloatingShelfController: NSObject {
 
     func stop() {
         dwellWorkItem?.cancel()
+        dwellWorkItem = nil
+        pendingEdgeCheckWorkItem?.cancel()
+        pendingEdgeCheckWorkItem = nil
         if let monitor = globalMouseMonitor {
             NSEvent.removeMonitor(monitor)
             globalMouseMonitor = nil
+        }
+        if let observer = screenObserver {
+            NotificationCenter.default.removeObserver(observer)
+            screenObserver = nil
         }
         if let item = statusItem {
             NSStatusBar.system.removeStatusItem(item)
             statusItem = nil
         }
         panel?.orderOut(nil)
+    }
+
+    private func refreshCachedScreenFrames() {
+        cachedScreenFrames = NSScreen.screens.map(\.frame)
     }
 
     func toggle(pinned: Bool = true) {
@@ -161,11 +190,32 @@ final class FloatingShelfController: NSObject {
             globalMouseMonitor = nil
         }
         dwellWorkItem?.cancel()
+        dwellWorkItem = nil
+        pendingEdgeCheckWorkItem?.cancel()
+        pendingEdgeCheckWorkItem = nil
         guard enabled else { return }
 
+        refreshCachedScreenFrames()
         globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.checkEdgeHover()
+            guard let self else { return }
+            let now = CFAbsoluteTimeGetCurrent()
+            let elapsed = now - self.lastMouseCheckTime
+            if elapsed >= self.mouseCheckInterval {
+                self.pendingEdgeCheckWorkItem?.cancel()
+                self.pendingEdgeCheckWorkItem = nil
+                self.lastMouseCheckTime = now
+                self.checkEdgeHover()
+            } else if self.pendingEdgeCheckWorkItem == nil {
+                // Schedule a trailing check so a fast swipe that stops on the screen edge isn't dropped.
+                let delay = self.mouseCheckInterval - elapsed
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    self.pendingEdgeCheckWorkItem = nil
+                    self.lastMouseCheckTime = CFAbsoluteTimeGetCurrent()
+                    self.checkEdgeHover()
+                }
+                self.pendingEdgeCheckWorkItem = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
             }
         }
     }
@@ -173,8 +223,8 @@ final class FloatingShelfController: NSObject {
     private func checkEdgeHover() {
         guard AppSettings.shared.floatingShelfEnabled else { return }
         let loc = NSEvent.mouseLocation
-        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(loc) }) ?? NSScreen.main else { return }
-        let full = screen.frame
+        let frames = cachedScreenFrames.isEmpty ? NSScreen.screens.map(\.frame) : cachedScreenFrames
+        guard let full = frames.first(where: { $0.contains(loc) }) ?? frames.first else { return }
         let edge = AppSettings.shared.floatingEdge
 
         let inHotZone: Bool

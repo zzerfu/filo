@@ -33,7 +33,7 @@ public final class TabManager: ObservableObject {
     public let settings: AppSettings
     public let scopeManager: SecurityScopeManager
 
-    private var cancellables: Set<AnyCancellable> = []
+    private var tabCancellables: [UUID: AnyCancellable] = [:]
     private var activeTabCancellable: AnyCancellable?
 
     public init(settings: AppSettings, scopeManager: SecurityScopeManager) {
@@ -213,6 +213,7 @@ public final class TabManager: ObservableObject {
     public func closeTab(id: UUID) {
         guard tabs.count > 1, let index = tabs.firstIndex(where: { $0.id == id }) else { return }
         let removed = tabs.remove(at: index)
+        tabCancellables.removeValue(forKey: removed.id)?.cancel()
         closedTabs.append(ClosedTabRecord(location: removed.location, index: index))
         if closedTabs.count > 20 {
             closedTabs.removeFirst()
@@ -230,6 +231,7 @@ public final class TabManager: ObservableObject {
         guard tabs.contains(where: { $0.id == id }) else { return }
         let others = tabs.enumerated().filter { $0.element.id != id }
         for (idx, tab) in others {
+            tabCancellables.removeValue(forKey: tab.id)?.cancel()
             closedTabs.append(ClosedTabRecord(location: tab.location, index: idx))
             tab.stopMonitoring()
         }
@@ -360,6 +362,8 @@ public final class TabManager: ObservableObject {
     public func applyWorkspace(_ workspace: WorkspaceSnapshot) {
         for tab in tabs { tab.stopMonitoring() }
         for pane in paneTabs { pane.stopMonitoring() }
+        tabCancellables.values.forEach { $0.cancel() }
+        tabCancellables.removeAll()
 
         settings.tabGroups = workspace.tabGroups
         var restoredTabs: [BrowserTab] = []
@@ -416,6 +420,28 @@ public final class TabManager: ObservableObject {
         }
     }
 
+    /// Reloads only tabs/panes whose current directory, archive parent, or tag view could be affected.
+    public func reloadTabs(affectedDirectories directories: [URL]) {
+        let targetPaths = Set(directories.map { $0.standardizedFileURL.path })
+        guard !targetPaths.isEmpty else { return }
+
+        var seen = Set<UUID>()
+        for tab in tabs + paneTabs where seen.insert(tab.id).inserted {
+            let shouldReload: Bool
+            switch tab.location {
+            case .directory(let url):
+                shouldReload = targetPaths.contains(url.standardizedFileURL.path) || tab.isSearchActive
+            case .archive(let archiveURL, _):
+                shouldReload = targetPaths.contains(archiveURL.deletingLastPathComponent().standardizedFileURL.path)
+            case .tag:
+                shouldReload = true
+            }
+            if shouldReload {
+                tab.reload(preservingSelection: true)
+            }
+        }
+    }
+
     public func persistTabs() {
         settings.savedTabs = tabs.map { CodableTabSnapshot(location: $0.location, groupID: $0.groupID) }
         persistSelectedTabIndex()
@@ -439,12 +465,12 @@ public final class TabManager: ObservableObject {
     }
 
     private func observeTab(_ tab: BrowserTab) {
-        tab.$location
+        tabCancellables[tab.id]?.cancel()
+        tabCancellables[tab.id] = tab.$location
             .dropFirst()
             .sink { [weak self] _ in
                 self?.persistTabs()
             }
-            .store(in: &cancellables)
     }
 
     private static func defaultInitialLocation(scopeManager: SecurityScopeManager) -> BrowserLocation {

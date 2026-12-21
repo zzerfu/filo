@@ -1,3 +1,4 @@
+import CryptoKit
 import FiloCore
 import Foundation
 
@@ -23,7 +24,7 @@ public final class ArchivePreviewCache: @unchecked Sendable {
         lock.unlock()
 
         let fileName = (innerPath as NSString).lastPathComponent
-        let hash = String(abs(key.hashValue), radix: 36)
+        let hash = Self.stableSHA256Hex(for: key)
         let dir = baseDirectory.appendingPathComponent(hash, isDirectory: true)
         let destination = dir.appendingPathComponent(fileName)
 
@@ -44,5 +45,10 @@ public final class ArchivePreviewCache: @unchecked Sendable {
         cachedFiles.removeAll()
         lock.unlock()
         try? FileManager.default.removeItem(at: baseDirectory)
+    }
+
+    private static func stableSHA256Hex(for value: String) -> String {
+        let digest = SHA256.hash(data: Data(value.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
     }
 }

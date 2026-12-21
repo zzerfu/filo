@@ -208,26 +208,70 @@ public final class SecurityScopeManager: ObservableObject {
         return false
     }
 
-    /// Unified access entry point for reading/writing URLs under sandbox or non-sandbox runs.
+    /// Sendable token that holds active security-scoped resource access across threads (e.g. background file I/O).
+    public final class ScopeAccessToken: @unchecked Sendable {
+        private let lock = NSLock()
+        private var urls: [URL]
+
+        fileprivate init(urls: [URL]) {
+            self.urls = urls
+        }
+
+        public func endAccess() {
+            lock.lock()
+            let toStop = urls
+            urls.removeAll()
+            lock.unlock()
+            for url in toStop {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        deinit {
+            endAccess()
+        }
+    }
+
+    /// Acquires security-scoped access for any URLs not already covered by an active persistent root.
+    /// Call `endAccess()` (or let the token deallocate) when background work finishes.
+    public func beginAccess(to urls: [URL]) -> ScopeAccessToken {
+        var started: [URL] = []
+        var seenPaths = Set<String>()
+        for rawURL in urls {
+            let standardized = rawURL.standardizedFileURL
+            guard seenPaths.insert(standardized.path).inserted else { continue }
+            if isCoveredByActiveRoot(standardized) {
+                continue
+            }
+            if standardized.startAccessingSecurityScopedResource() {
+                started.append(standardized)
+            }
+        }
+        return ScopeAccessToken(urls: started)
+    }
+
+    /// Unified access entry point for reading/writing a single URL under sandbox or non-sandbox runs.
     public func withAccess<T>(to url: URL, perform: (URL) throws -> T) rethrows -> T {
         let standardized = url.standardizedFileURL
-        // If already covered by an active persistent security-scoped root, run directly.
-        let matchingRoot = authorizedFolders.first { folder in
+        let token = beginAccess(to: [standardized])
+        defer { token.endAccess() }
+        return try perform(standardized)
+    }
+
+    /// Unified access entry point for operations spanning multiple source/destination URLs.
+    public func withAccess<T>(to urls: [URL], perform: ([URL]) throws -> T) rethrows -> T {
+        let standardized = urls.map(\.standardizedFileURL)
+        let token = beginAccess(to: standardized)
+        defer { token.endAccess() }
+        return try perform(standardized)
+    }
+
+    private func isCoveredByActiveRoot(_ standardized: URL) -> Bool {
+        authorizedFolders.contains { folder in
             guard let root = resolvedURLs[folder.id] else { return false }
             let rootPath = root.path
             return standardized.path == rootPath || standardized.path.hasPrefix(rootPath == "/" ? "/" : rootPath + "/")
         }
-        if matchingRoot != nil {
-            return try perform(standardized)
-        }
-
-        let started = standardized.startAccessingSecurityScopedResource()
-        defer {
-            if started {
-                standardized.stopAccessingSecurityScopedResource()
-            }
-        }
-        return try perform(standardized)
     }
 
     @discardableResult

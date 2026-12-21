@@ -1,10 +1,11 @@
 import AppKit
 import FiloCore
+import ObjectiveC.runtime
 import UniformTypeIdentifiers
 
 @MainActor
 final class FileContextMenuBuilder: NSObject {
-    private static var activeBuilder: FileContextMenuBuilder?
+    private static var menuAssociationKey: UInt8 = 0
 
     private let items: [FileItem]
     private let actions: BrowserActions
@@ -40,8 +41,10 @@ final class FileContextMenuBuilder: NSObject {
             currentSortField: currentSortField,
             currentSortOrder: currentSortOrder
         )
-        activeBuilder = builder
-        return builder.createMenu()
+        let menu = builder.createMenu()
+        // Tie builder lifetime to the NSMenu instance so it releases cleanly when the menu closes.
+        objc_setAssociatedObject(menu, &menuAssociationKey, builder, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        return menu
     }
 
     private func createMenu() -> NSMenu {

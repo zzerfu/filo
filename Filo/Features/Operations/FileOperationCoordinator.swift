@@ -1,0 +1,1020 @@
+import AppKit
+import FiloCore
+import SwiftUI
+
+struct FileOperationProgress: Identifiable {
+    let id: UUID
+    let title: String
+    var completed: Int
+    var total: Int
+    var currentName: String
+    let onCancel: () -> Void
+}
+
+private final class LockedList<Element>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [Element] = []
+
+    func append(_ element: Element) {
+        lock.lock()
+        storage.append(element)
+        lock.unlock()
+    }
+
+    func snapshot() -> [Element] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+}
+
+private final class UndoStateBox<Value>: @unchecked Sendable {
+    var value: Value
+    init(_ value: Value) {
+        self.value = value
+    }
+}
+
+/// Centralizes background file I/O, progress reporting, cancellation, sandbox scope tokens,
+/// explicit Undo/Redo registration, incremental search indexing, and targeted tab refreshes.
+@MainActor
+final class FileOperationCoordinator: ObservableObject {
+    @Published private(set) var activeOperations: [FileOperationProgress] = []
+    @Published var alertMessage: String?
+    @Published var statusToast: String?
+
+    private let tabManager: TabManager
+    private let scopeManager: SecurityScopeManager
+    private let clipboard: FileClipboard
+    private var toastDismissTask: Task<Void, Never>?
+
+    init(
+        tabManager: TabManager,
+        scopeManager: SecurityScopeManager,
+        clipboard: FileClipboard
+    ) {
+        self.tabManager = tabManager
+        self.scopeManager = scopeManager
+        self.clipboard = clipboard
+    }
+
+    func showToast(_ message: String) {
+        toastDismissTask?.cancel()
+        withAnimation(.easeOut(duration: 0.16)) {
+            statusToast = message
+        }
+        toastDismissTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_100_000_000)
+            guard !Task.isCancelled, let self else { return }
+            withAnimation(.easeIn(duration: 0.2)) {
+                if self.statusToast == message {
+                    self.statusToast = nil
+                }
+            }
+        }
+    }
+
+    // MARK: - Background Execution & Undo Registration
+
+    func startBackgroundOperation<ResultType: Sendable>(
+        title: String,
+        total: Int,
+        scopeURLs: [URL],
+        work: @escaping @Sendable (@escaping @Sendable (Int, Int, String) -> Void) throws -> ResultType,
+        onSuccess: @escaping @MainActor (ResultType) -> Void,
+        onFailure: (@MainActor (Error) -> Void)? = nil
+    ) {
+        let opID = UUID()
+        let scopeToken = scopeManager.beginAccess(to: scopeURLs)
+        let progressHandler: @Sendable (Int, Int, String) -> Void = { [weak self] completed, totalCount, name in
+            Task { @MainActor [weak self] in
+                guard let self,
+                      let idx = self.activeOperations.firstIndex(where: { $0.id == opID }) else { return }
+                self.activeOperations[idx].completed = completed
+                self.activeOperations[idx].total = max(1, totalCount)
+                self.activeOperations[idx].currentName = name
+            }
+        }
+        let worker = Task.detached(priority: .userInitiated) { () -> Result<ResultType, Error> in
+            defer { scopeToken.endAccess() }
+            do {
+                let value = try work(progressHandler)
+                return .success(value)
+            } catch {
+                return .failure(error)
+            }
+        }
+        withAnimation(.easeOut(duration: 0.16)) {
+            activeOperations.append(
+                FileOperationProgress(
+                    id: opID,
+                    title: title,
+                    completed: 0,
+                    total: max(1, total),
+                    currentName: "",
+                    onCancel: { worker.cancel() }
+                )
+            )
+        }
+        Task { @MainActor [weak self] in
+            let result = await worker.value
+            guard let self else { return }
+            withAnimation(.easeIn(duration: 0.16)) {
+                self.activeOperations.removeAll { $0.id == opID }
+            }
+            switch result {
+            case .success(let value):
+                onSuccess(value)
+            case .failure(let error):
+                if let onFailure {
+                    onFailure(error)
+                } else if error is CancellationError {
+                    self.showToast("已取消\(title)")
+                } else {
+                    self.alertMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func reportPartialFailure(
+        title: String,
+        completedCount: Int,
+        error: Error
+    ) {
+        if error is CancellationError {
+            if completedCount > 0 {
+                showToast("已取消\(title)（已完成 \(completedCount) 项）")
+            } else {
+                showToast("已取消\(title)")
+            }
+        } else {
+            if completedCount > 0 {
+                alertMessage = "\(error.localizedDescription)\n（已完成 \(completedCount) 项，已同步刷新）"
+            } else {
+                alertMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func registerRenameUndo(from oldURL: URL, to newURL: URL, tab: BrowserTab?) {
+        let oldBox = UndoStateBox(oldURL.standardizedFileURL)
+        let newBox = UndoStateBox(newURL.standardizedFileURL)
+        FileUndoController.shared.register(
+            actionName: "重命名",
+            undo: { [weak self, weak tab] done in
+                guard let self else {
+                    done(false)
+                    return
+                }
+                let targetName = oldBox.value.lastPathComponent
+                if let reverted = self.renameWithoutRegistering(at: newBox.value, to: targetName, selectIn: tab) {
+                    oldBox.value = reverted
+                    self.showToast("已撤销重命名")
+                    done(true)
+                } else {
+                    done(false)
+                }
+            },
+            redo: { [weak self, weak tab] done in
+                guard let self else {
+                    done(false)
+                    return
+                }
+                let targetName = newBox.value.lastPathComponent
+                if let reapplied = self.renameWithoutRegistering(at: oldBox.value, to: targetName, selectIn: tab) {
+                    newBox.value = reapplied
+                    self.showToast("已重做重命名")
+                    done(true)
+                } else {
+                    done(false)
+                }
+            }
+        )
+    }
+
+    private func registerMoveUndo(pairs: [(from: URL, to: URL)], actionName: String) {
+        guard !pairs.isEmpty else { return }
+        let stateBox = UndoStateBox(pairs)
+        FileUndoController.shared.register(
+            actionName: actionName,
+            undo: { [weak self] done in
+                guard let self else {
+                    done(false)
+                    return
+                }
+                let reversePairs = stateBox.value.map { (from: $0.to, to: $0.from) }
+                let affectedDirs = Array(Set(reversePairs.flatMap { [$0.from.deletingLastPathComponent(), $0.to.deletingLastPathComponent()] }))
+                let scopeURLs = reversePairs.flatMap { [$0.from, $0.to.deletingLastPathComponent()] }
+                let partial = LockedList<(from: URL, to: URL)>()
+                self.startBackgroundOperation(
+                    title: "撤销\(actionName)",
+                    total: reversePairs.count,
+                    scopeURLs: scopeURLs,
+                    work: { onProgress in
+                        try FileOperations.movePairs(
+                            reversePairs,
+                            onItemCompleted: { from, to in partial.append((from: from, to: to)) },
+                            onProgress: onProgress
+                        )
+                    },
+                    onSuccess: { movedBack in
+                        guard !movedBack.isEmpty else {
+                            self.showToast("未找到可撤销的项目")
+                            done(false)
+                            return
+                        }
+                        stateBox.value = movedBack.map { (from: $0.to, to: $0.from) }
+                        LocalFileIndex.shared.move(pairs: movedBack)
+                        self.tabManager.reloadTabs(affectedDirectories: affectedDirs)
+                        self.showToast("已撤销\(actionName)（\(movedBack.count) 项）")
+                        done(true)
+                    },
+                    onFailure: { error in
+                        let moved = partial.snapshot()
+                        if !moved.isEmpty {
+                            LocalFileIndex.shared.move(pairs: moved)
+                            self.tabManager.reloadTabs(affectedDirectories: affectedDirs)
+                        }
+                        self.reportPartialFailure(title: "撤销\(actionName)", completedCount: moved.count, error: error)
+                        done(false)
+                    }
+                )
+            },
+            redo: { [weak self] done in
+                guard let self else {
+                    done(false)
+                    return
+                }
+                let forwardPairs = stateBox.value
+                let affectedDirs = Array(Set(forwardPairs.flatMap { [$0.from.deletingLastPathComponent(), $0.to.deletingLastPathComponent()] }))
+                let scopeURLs = forwardPairs.flatMap { [$0.from, $0.to.deletingLastPathComponent()] }
+                let partial = LockedList<(from: URL, to: URL)>()
+                self.startBackgroundOperation(
+                    title: "重做\(actionName)",
+                    total: forwardPairs.count,
+                    scopeURLs: scopeURLs,
+                    work: { onProgress in
+                        try FileOperations.movePairs(
+                            forwardPairs,
+                            onItemCompleted: { from, to in partial.append((from: from, to: to)) },
+                            onProgress: onProgress
+                        )
+                    },
+                    onSuccess: { movedAgain in
+                        guard !movedAgain.isEmpty else {
+                            self.showToast("未找到可重做的项目")
+                            done(false)
+                            return
+                        }
+                        stateBox.value = movedAgain
+                        LocalFileIndex.shared.move(pairs: movedAgain)
+                        self.tabManager.reloadTabs(affectedDirectories: affectedDirs)
+                        self.showToast("已重做\(actionName)（\(movedAgain.count) 项）")
+                        done(true)
+                    },
+                    onFailure: { error in
+                        let moved = partial.snapshot()
+                        if !moved.isEmpty {
+                            LocalFileIndex.shared.move(pairs: moved)
+                            self.tabManager.reloadTabs(affectedDirectories: affectedDirs)
+                        }
+                        self.reportPartialFailure(title: "重做\(actionName)", completedCount: moved.count, error: error)
+                        done(false)
+                    }
+                )
+            }
+        )
+    }
+
+    private func runTrash(
+        urls: [URL],
+        title: String,
+        onComplete: @escaping @MainActor (_ trashedPairs: [(original: URL, trashed: URL)], _ trashedOriginals: [URL]) -> Void,
+        onFailed: @escaping @MainActor () -> Void
+    ) {
+        let parentDirs = Array(Set(urls.map { $0.deletingLastPathComponent() }))
+        let partialOriginals = LockedList<URL>()
+        let partialPairs = LockedList<(original: URL, trashed: URL)>()
+        startBackgroundOperation(
+            title: title,
+            total: urls.count,
+            scopeURLs: urls + parentDirs,
+            work: { onProgress in
+                try FileOperations.trashItemsReturningLocations(
+                    urls,
+                    onItemTrashed: { original, trashed in
+                        partialOriginals.append(original)
+                        if let trashed {
+                            partialPairs.append((original: original, trashed: trashed))
+                        }
+                    },
+                    onProgress: onProgress
+                )
+            },
+            onSuccess: { _ in
+                let originals = partialOriginals.snapshot()
+                let pairs = partialPairs.snapshot()
+                if !originals.isEmpty {
+                    LocalFileIndex.shared.remove(urls: originals)
+                    self.tabManager.reloadTabs(affectedDirectories: parentDirs)
+                }
+                onComplete(pairs, originals)
+            },
+            onFailure: { error in
+                let originals = partialOriginals.snapshot()
+                if !originals.isEmpty {
+                    LocalFileIndex.shared.remove(urls: originals)
+                    self.tabManager.reloadTabs(affectedDirectories: parentDirs)
+                }
+                self.reportPartialFailure(title: title, completedCount: originals.count, error: error)
+                onFailed()
+            }
+        )
+    }
+
+    private func runRestore(
+        trashedPairs: [(original: URL, trashed: URL)],
+        title: String,
+        onComplete: @escaping @MainActor (_ restoredURLs: [URL]) -> Void,
+        onFailed: @escaping @MainActor () -> Void
+    ) {
+        let restorePairs = trashedPairs.map { (from: $0.trashed, to: $0.original) }
+        let affectedDirs = Array(Set(restorePairs.map { $0.to.deletingLastPathComponent() }))
+        let scopeURLs = restorePairs.flatMap { [$0.from, $0.to.deletingLastPathComponent()] }
+        let partialRestored = LockedList<URL>()
+        startBackgroundOperation(
+            title: title,
+            total: restorePairs.count,
+            scopeURLs: scopeURLs,
+            work: { onProgress in
+                try FileOperations.movePairs(
+                    restorePairs,
+                    onItemCompleted: { _, to in partialRestored.append(to) },
+                    onProgress: onProgress
+                )
+            },
+            onSuccess: { restored in
+                let urls = restored.map(\.to)
+                if !urls.isEmpty {
+                    LocalFileIndex.shared.upsert(urls: urls)
+                    self.tabManager.reloadTabs(affectedDirectories: affectedDirs)
+                }
+                onComplete(urls)
+            },
+            onFailure: { error in
+                let urls = partialRestored.snapshot()
+                if !urls.isEmpty {
+                    LocalFileIndex.shared.upsert(urls: urls)
+                    self.tabManager.reloadTabs(affectedDirectories: affectedDirs)
+                }
+                self.reportPartialFailure(title: title, completedCount: urls.count, error: error)
+                onFailed()
+            }
+        )
+    }
+
+    private func registerCreatedUndo(urls: [URL], actionName: String) {
+        guard !urls.isEmpty else { return }
+        let liveBox = UndoStateBox(urls)
+        let trashedBox = UndoStateBox<[(original: URL, trashed: URL)]>([])
+        FileUndoController.shared.register(
+            actionName: actionName,
+            undo: { [weak self] done in
+                guard let self, !liveBox.value.isEmpty else {
+                    done(false)
+                    return
+                }
+                self.runTrash(
+                    urls: liveBox.value,
+                    title: "移到废纸篓",
+                    onComplete: { pairs, originals in
+                        guard !originals.isEmpty else {
+                            done(false)
+                            return
+                        }
+                        trashedBox.value = pairs
+                        liveBox.value = []
+                        self.showToast("已撤销\(actionName)（移到废纸篓 \(originals.count) 项）")
+                        done(true)
+                    },
+                    onFailed: { done(false) }
+                )
+            },
+            redo: { [weak self] done in
+                guard let self, !trashedBox.value.isEmpty else {
+                    done(false)
+                    return
+                }
+                self.runRestore(
+                    trashedPairs: trashedBox.value,
+                    title: "还原项目",
+                    onComplete: { restoredURLs in
+                        guard !restoredURLs.isEmpty else {
+                            done(false)
+                            return
+                        }
+                        liveBox.value = restoredURLs
+                        trashedBox.value = []
+                        self.showToast("已重做\(actionName)（\(restoredURLs.count) 项）")
+                        done(true)
+                    },
+                    onFailed: { done(false) }
+                )
+            }
+        )
+    }
+
+    private func registerTrashUndo(trashedPairs: [(original: URL, trashed: URL)], actionName: String) {
+        guard !trashedPairs.isEmpty else { return }
+        let trashedBox = UndoStateBox(trashedPairs)
+        let liveBox = UndoStateBox<[URL]>([])
+        FileUndoController.shared.register(
+            actionName: actionName,
+            undo: { [weak self] done in
+                guard let self, !trashedBox.value.isEmpty else {
+                    done(false)
+                    return
+                }
+                self.runRestore(
+                    trashedPairs: trashedBox.value,
+                    title: "还原项目",
+                    onComplete: { restoredURLs in
+                        guard !restoredURLs.isEmpty else {
+                            self.showToast("废纸篓中已找不到可还原的项目")
+                            done(false)
+                            return
+                        }
+                        liveBox.value = restoredURLs
+                        trashedBox.value = []
+                        self.showToast("已还原 \(restoredURLs.count) 个项目")
+                        done(true)
+                    },
+                    onFailed: { done(false) }
+                )
+            },
+            redo: { [weak self] done in
+                guard let self, !liveBox.value.isEmpty else {
+                    done(false)
+                    return
+                }
+                self.runTrash(
+                    urls: liveBox.value,
+                    title: "移到废纸篓",
+                    onComplete: { pairs, originals in
+                        guard !originals.isEmpty else {
+                            done(false)
+                            return
+                        }
+                        trashedBox.value = pairs
+                        liveBox.value = []
+                        self.showToast("已再次移到废纸篓（\(originals.count) 项）")
+                        done(true)
+                    },
+                    onFailed: { done(false) }
+                )
+            }
+        )
+    }
+
+    // MARK: - File Operations
+
+    func openItems(_ items: [FileItem], in tab: BrowserTab) {
+        guard let first = items.first else { return }
+        if items.count == 1 {
+            if first.isNavigableFolder {
+                if let url = first.url {
+                    tab.navigate(to: .directory(url))
+                } else if let info = first.archiveInfo {
+                    tab.navigate(to: .archive(archiveURL: info.archiveURL, innerPath: info.innerPath))
+                }
+                return
+            }
+            if first.isBrowseableZip, let url = first.url {
+                tab.navigate(to: .archive(archiveURL: url, innerPath: ""))
+                return
+            }
+        }
+
+        for item in items {
+            switch item.source {
+            case .disk(let url):
+                FileOperations.openItem(url)
+            case .archiveEntry(let archiveURL, let innerPath, _, _, let isEncrypted):
+                if isEncrypted {
+                    alertMessage = "「\(item.displayName)」已加密，当前版本暂不支持直接预览加密条目。"
+                    return
+                }
+                if !item.isDirectory {
+                    let scopeToken = scopeManager.beginAccess(to: [archiveURL])
+                    Task { [weak self] in
+                        do {
+                            let tempURL = try await Task.detached(priority: .userInitiated) {
+                                defer { scopeToken.endAccess() }
+                                return try ArchivePreviewCache.shared.temporaryFileURL(archiveURL: archiveURL, innerPath: innerPath)
+                            }.value
+                            FileOperations.openItem(tempURL)
+                        } catch {
+                            self?.alertMessage = error.localizedDescription
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func copyToDestination(_ items: [FileItem]) {
+        let urls = items.compactMap(\.url)
+        guard !urls.isEmpty else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "复制到此处"
+        guard panel.runModal() == .OK, let dest = panel.url else { return }
+        let partial = LockedList<URL>()
+        startBackgroundOperation(
+            title: "正在复制",
+            total: urls.count,
+            scopeURLs: urls + [dest],
+            work: { onProgress in
+                try FileOperations.copyItems(
+                    urls,
+                    to: dest,
+                    onItemCompleted: { partial.append($0) },
+                    onProgress: onProgress
+                )
+            },
+            onSuccess: { copied in
+                guard !copied.isEmpty else { return }
+                LocalFileIndex.shared.upsert(urls: copied)
+                self.tabManager.reloadTabs(affectedDirectories: [dest])
+                self.registerCreatedUndo(urls: copied, actionName: "复制")
+                self.showToast("已复制 \(copied.count) 项到「\(dest.lastPathComponent)」")
+            },
+            onFailure: { error in
+                let copied = partial.snapshot()
+                if !copied.isEmpty {
+                    LocalFileIndex.shared.upsert(urls: copied)
+                    self.tabManager.reloadTabs(affectedDirectories: [dest])
+                    self.registerCreatedUndo(urls: copied, actionName: "复制")
+                }
+                self.reportPartialFailure(title: "正在复制", completedCount: copied.count, error: error)
+            }
+        )
+    }
+
+    func shareItems(_ items: [FileItem], anchorView: NSView?) {
+        let urls = items.compactMap(\.url)
+        guard !urls.isEmpty else { return }
+        let picker = NSSharingServicePicker(items: urls)
+        if let view = anchorView ?? NSApp.keyWindow?.contentView {
+            let rect = NSRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+            picker.show(relativeTo: rect, of: view, preferredEdge: .minY)
+        }
+    }
+
+    func createNewFolder(in tab: BrowserTab) {
+        guard let dirURL = tab.location.directoryURL else { return }
+        do {
+            let created = try scopeManager.withAccess(to: [dirURL]) { _ in
+                try FileOperations.createNewFolder(in: dirURL)
+            }
+            LocalFileIndex.shared.upsert(urls: [created])
+            tabManager.reloadTabs(affectedDirectories: [dirURL])
+            registerCreatedUndo(urls: [created], actionName: "新建文件夹")
+            let newID = created.standardizedFileURL.path
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak tab] in
+                tab?.selectedItemIDs = [newID]
+                tab?.pendingRenameID = newID
+            }
+        } catch {
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    func createNewFile(in tab: BrowserTab, preferredName: String, contents: String) {
+        guard let dirURL = tab.location.directoryURL else { return }
+        do {
+            let created = try scopeManager.withAccess(to: [dirURL]) { _ in
+                try FileOperations.createNewFile(in: dirURL, preferredName: preferredName, contents: contents)
+            }
+            LocalFileIndex.shared.upsert(urls: [created])
+            tabManager.reloadTabs(affectedDirectories: [dirURL])
+            registerCreatedUndo(urls: [created], actionName: "新建文件")
+            let newID = created.standardizedFileURL.path
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak tab] in
+                tab?.selectedItemIDs = [newID]
+                tab?.pendingRenameID = newID
+            }
+        } catch {
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    func performRename(item: FileItem, newName: String, in tab: BrowserTab) -> URL? {
+        guard let url = item.url else { return nil }
+        return executeRename(at: url, to: newName, in: tab)
+    }
+
+    @discardableResult
+    func executeRename(at url: URL, to newName: String, in tab: BrowserTab?) -> URL? {
+        guard let updated = renameWithoutRegistering(at: url, to: newName, selectIn: tab) else {
+            return nil
+        }
+        if updated.standardizedFileURL.path != url.standardizedFileURL.path {
+            registerRenameUndo(from: url, to: updated, tab: tab)
+        }
+        return updated
+    }
+
+    private func renameWithoutRegistering(at url: URL, to newName: String, selectIn tab: BrowserTab?) -> URL? {
+        let parentDir = url.deletingLastPathComponent()
+        do {
+            let updated = try scopeManager.withAccess(to: [url, parentDir]) { _ in
+                try FileOperations.renameItem(at: url, to: newName)
+            }
+            if updated.standardizedFileURL.path == url.standardizedFileURL.path {
+                return updated
+            }
+            LocalFileIndex.shared.move(pairs: [(from: url, to: updated)])
+            tabManager.reloadTabs(affectedDirectories: [parentDir])
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak tab] in
+                tab?.selectedItemIDs = [updated.standardizedFileURL.path]
+            }
+            return updated
+        } catch {
+            alertMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    func copyItems(_ items: [FileItem]) {
+        let urls = items.compactMap(\.url)
+        guard !urls.isEmpty else { return }
+        clipboard.copy(urls: urls)
+        showToast(urls.count == 1 ? "已拷贝“\(urls[0].lastPathComponent)”" : "已拷贝 \(urls.count) 个项目")
+    }
+
+    func cutItems(_ items: [FileItem]) {
+        let urls = items.compactMap(\.url)
+        guard !urls.isEmpty else { return }
+        clipboard.cut(urls: urls)
+        showToast(urls.count == 1 ? "已剪切“\(urls[0].lastPathComponent)”，按 ⌥⌘V 移动" : "已剪切 \(urls.count) 个项目，按 ⌥⌘V 移动")
+    }
+
+    func pasteItems(into tab: BrowserTab) {
+        guard let destURL = tab.location.directoryURL else { return }
+        let urls = clipboard.pasteboardFileURLs()
+        guard !urls.isEmpty else { return }
+        if clipboard.isCutActive {
+            movePasteItems(into: tab)
+            return
+        }
+        let partial = LockedList<URL>()
+        startBackgroundOperation(
+            title: "正在粘贴",
+            total: urls.count,
+            scopeURLs: urls + [destURL],
+            work: { onProgress in
+                try FileOperations.copyItems(
+                    urls,
+                    to: destURL,
+                    onItemCompleted: { partial.append($0) },
+                    onProgress: onProgress
+                )
+            },
+            onSuccess: { [weak tab] pasted in
+                guard !pasted.isEmpty else { return }
+                LocalFileIndex.shared.upsert(urls: pasted)
+                self.tabManager.reloadTabs(affectedDirectories: [destURL])
+                tab?.selectedItemIDs = Set(pasted.map { $0.standardizedFileURL.path })
+                self.registerCreatedUndo(urls: pasted, actionName: "粘贴")
+                self.showToast("已粘贴 \(pasted.count) 个项目")
+            },
+            onFailure: { error in
+                let pasted = partial.snapshot()
+                if !pasted.isEmpty {
+                    LocalFileIndex.shared.upsert(urls: pasted)
+                    self.tabManager.reloadTabs(affectedDirectories: [destURL])
+                    self.registerCreatedUndo(urls: pasted, actionName: "粘贴")
+                }
+                self.reportPartialFailure(title: "正在粘贴", completedCount: pasted.count, error: error)
+            }
+        )
+    }
+
+    func movePasteItems(into tab: BrowserTab) {
+        guard let destURL = tab.location.directoryURL else { return }
+        let urls = clipboard.pasteboardFileURLs()
+        guard !urls.isEmpty else { return }
+        let sourceDirs = urls.map { $0.deletingLastPathComponent() }
+        let partial = LockedList<(from: URL, to: URL)>()
+        startBackgroundOperation(
+            title: "正在移动",
+            total: urls.count,
+            scopeURLs: urls + sourceDirs + [destURL],
+            work: { onProgress in
+                try FileOperations.moveItemsTrackingPairs(
+                    urls,
+                    to: destURL,
+                    onItemCompleted: { from, to in partial.append((from: from, to: to)) },
+                    onProgress: onProgress
+                )
+            },
+            onSuccess: { [weak tab] pairs in
+                self.clipboard.clearCutState()
+                guard !pairs.isEmpty else { return }
+                LocalFileIndex.shared.move(pairs: pairs)
+                self.tabManager.reloadTabs(affectedDirectories: sourceDirs + [destURL])
+                tab?.selectedItemIDs = Set(pairs.map { $0.to.standardizedFileURL.path })
+                self.registerMoveUndo(pairs: pairs, actionName: "移动")
+                self.showToast("已移动 \(pairs.count) 个项目")
+            },
+            onFailure: { error in
+                let pairs = partial.snapshot()
+                if !pairs.isEmpty {
+                    LocalFileIndex.shared.move(pairs: pairs)
+                    self.tabManager.reloadTabs(affectedDirectories: sourceDirs + [destURL])
+                    self.registerMoveUndo(pairs: pairs, actionName: "移动")
+                }
+                self.reportPartialFailure(title: "正在移动", completedCount: pairs.count, error: error)
+            }
+        )
+    }
+
+    func duplicateItems(_ items: [FileItem], in tab: BrowserTab) {
+        let urls = items.compactMap(\.url)
+        guard !urls.isEmpty else { return }
+        let parentDirs = Array(Set(urls.map { $0.deletingLastPathComponent() }))
+        let partial = LockedList<URL>()
+        startBackgroundOperation(
+            title: "正在复制副本",
+            total: urls.count,
+            scopeURLs: urls + parentDirs,
+            work: { onProgress in
+                try FileOperations.duplicateItems(
+                    urls,
+                    onItemCompleted: { partial.append($0) },
+                    onProgress: onProgress
+                )
+            },
+            onSuccess: { [weak tab] created in
+                guard !created.isEmpty else { return }
+                LocalFileIndex.shared.upsert(urls: created)
+                self.tabManager.reloadTabs(affectedDirectories: parentDirs)
+                tab?.selectedItemIDs = Set(created.map { $0.standardizedFileURL.path })
+                self.registerCreatedUndo(urls: created, actionName: "复制副本")
+                self.showToast("已复制副本 \(created.count) 项")
+            },
+            onFailure: { error in
+                let created = partial.snapshot()
+                if !created.isEmpty {
+                    LocalFileIndex.shared.upsert(urls: created)
+                    self.tabManager.reloadTabs(affectedDirectories: parentDirs)
+                    self.registerCreatedUndo(urls: created, actionName: "复制副本")
+                }
+                self.reportPartialFailure(title: "正在复制副本", completedCount: created.count, error: error)
+            }
+        )
+    }
+
+    func trashItems(_ items: [FileItem], in tab: BrowserTab) {
+        let urls = items.compactMap(\.url)
+        guard !urls.isEmpty else { return }
+        let parentDirs = Array(Set(urls.map { $0.deletingLastPathComponent() }))
+        let partialOriginals = LockedList<URL>()
+        let partialPairs = LockedList<(original: URL, trashed: URL)>()
+        startBackgroundOperation(
+            title: "正在移到废纸篓",
+            total: urls.count,
+            scopeURLs: urls + parentDirs,
+            work: { onProgress in
+                try FileOperations.trashItemsReturningLocations(
+                    urls,
+                    onItemTrashed: { original, trashed in
+                        partialOriginals.append(original)
+                        if let trashed {
+                            partialPairs.append((original: original, trashed: trashed))
+                        }
+                    },
+                    onProgress: onProgress
+                )
+            },
+            onSuccess: { [weak tab] _ in
+                let originals = partialOriginals.snapshot()
+                let pairs = partialPairs.snapshot()
+                guard !originals.isEmpty else { return }
+                tab?.selectedItemIDs.removeAll()
+                LocalFileIndex.shared.remove(urls: originals)
+                self.tabManager.reloadTabs(affectedDirectories: parentDirs)
+                if !pairs.isEmpty {
+                    self.registerTrashUndo(trashedPairs: pairs, actionName: "移到废纸篓")
+                }
+                self.showToast(originals.count == 1 ? "已将“\(originals[0].lastPathComponent)”移到废纸篓" : "已将 \(originals.count) 个项目移到废纸篓")
+            },
+            onFailure: { [weak tab] error in
+                let originals = partialOriginals.snapshot()
+                let pairs = partialPairs.snapshot()
+                if !originals.isEmpty {
+                    tab?.selectedItemIDs.removeAll()
+                    LocalFileIndex.shared.remove(urls: originals)
+                    self.tabManager.reloadTabs(affectedDirectories: parentDirs)
+                }
+                if !pairs.isEmpty {
+                    self.registerTrashUndo(trashedPairs: pairs, actionName: "移到废纸篓")
+                }
+                self.reportPartialFailure(title: "正在移到废纸篓", completedCount: originals.count, error: error)
+            }
+        )
+    }
+
+    func toggleTag(_ tag: FinderTag, items: [FileItem]) {
+        let urls = items.compactMap(\.url)
+        guard !urls.isEmpty else { return }
+        let parentDirs = Array(Set(urls.map { $0.deletingLastPathComponent() }))
+        do {
+            try scopeManager.withAccess(to: urls) { _ in
+                try FileOperations.toggleTag(tag, on: urls)
+            }
+            LocalFileIndex.shared.upsert(urls: urls)
+            tabManager.reloadTabs(affectedDirectories: parentDirs)
+        } catch {
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    func copyPath(_ items: [FileItem]) {
+        let text = items.map(\.fullPath).joined(separator: "\n")
+        clipboard.copyText(text)
+        showToast("已拷贝路径")
+    }
+
+    func copyName(_ items: [FileItem]) {
+        let text = items.map(\.name).joined(separator: "\n")
+        clipboard.copyText(text)
+        showToast("已拷贝名称")
+    }
+
+    func extractArchiveEntry(_ item: FileItem) {
+        guard let info = item.archiveInfo, !item.isDirectory else { return }
+        if info.isEncrypted {
+            alertMessage = "「\(item.displayName)」已加密，当前版本暂不支持导出。"
+            return
+        }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = item.name
+        panel.prompt = "导出"
+        guard panel.runModal() == .OK, let destURL = panel.url else { return }
+        let scopeToken = scopeManager.beginAccess(to: [info.archiveURL, destURL.deletingLastPathComponent()])
+
+        Task { [weak self] in
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    defer { scopeToken.endAccess() }
+                    try ZipArchiveReader.shared.extractEntry(
+                        archiveURL: info.archiveURL,
+                        innerPath: info.innerPath,
+                        to: destURL
+                    )
+                }.value
+                LocalFileIndex.shared.upsert(urls: [destURL])
+                self?.tabManager.reloadTabs(affectedDirectories: [destURL.deletingLastPathComponent()])
+                self?.showToast("已导出“\(item.name)”")
+            } catch {
+                self?.alertMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func handleTrashDroppedURLs(_ urls: [URL]) {
+        let existing = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard !existing.isEmpty else { return }
+        let parentDirs = Array(Set(existing.map { $0.deletingLastPathComponent() }))
+        let partialOriginals = LockedList<URL>()
+        let partialPairs = LockedList<(original: URL, trashed: URL)>()
+        startBackgroundOperation(
+            title: "正在移到废纸篓",
+            total: existing.count,
+            scopeURLs: existing + parentDirs,
+            work: { onProgress in
+                try FileOperations.trashItemsReturningLocations(
+                    existing,
+                    onItemTrashed: { original, trashed in
+                        partialOriginals.append(original)
+                        if let trashed {
+                            partialPairs.append((original: original, trashed: trashed))
+                        }
+                    },
+                    onProgress: onProgress
+                )
+            },
+            onSuccess: { _ in
+                let originals = partialOriginals.snapshot()
+                let pairs = partialPairs.snapshot()
+                guard !originals.isEmpty else { return }
+                LocalFileIndex.shared.remove(urls: originals)
+                self.tabManager.reloadTabs(affectedDirectories: parentDirs)
+                if !pairs.isEmpty {
+                    self.registerTrashUndo(trashedPairs: pairs, actionName: "移到废纸篓")
+                }
+                self.showToast(originals.count == 1 ? "已将“\(originals[0].lastPathComponent)”移到废纸篓" : "已将 \(originals.count) 个项目移到废纸篓")
+            },
+            onFailure: { error in
+                let originals = partialOriginals.snapshot()
+                let pairs = partialPairs.snapshot()
+                if !originals.isEmpty {
+                    LocalFileIndex.shared.remove(urls: originals)
+                    self.tabManager.reloadTabs(affectedDirectories: parentDirs)
+                }
+                if !pairs.isEmpty {
+                    self.registerTrashUndo(trashedPairs: pairs, actionName: "移到废纸篓")
+                }
+                self.reportPartialFailure(title: "正在移到废纸篓", completedCount: originals.count, error: error)
+            }
+        )
+    }
+
+    func handleDropFiles(_ urls: [URL], to destinationDirectory: URL, isCopy: Bool) {
+        if urls.isEmpty {
+            tabManager.reloadTabs(affectedDirectories: [destinationDirectory])
+            showToast("已解压并添加到「\(destinationDirectory.lastPathComponent)」")
+            return
+        }
+        let sourceDirs = urls.map { $0.deletingLastPathComponent() }
+        if isCopy {
+            let partial = LockedList<URL>()
+            startBackgroundOperation(
+                title: "正在拷贝",
+                total: urls.count,
+                scopeURLs: urls + [destinationDirectory],
+                work: { onProgress in
+                    try FileOperations.copyItems(
+                        urls,
+                        to: destinationDirectory,
+                        onItemCompleted: { partial.append($0) },
+                        onProgress: onProgress
+                    )
+                },
+                onSuccess: { copied in
+                    guard !copied.isEmpty else { return }
+                    LocalFileIndex.shared.upsert(urls: copied)
+                    self.tabManager.reloadTabs(affectedDirectories: [destinationDirectory])
+                    self.registerCreatedUndo(urls: copied, actionName: "拷贝")
+                    self.showToast("已拷贝 \(copied.count) 项到「\(destinationDirectory.lastPathComponent)」")
+                },
+                onFailure: { error in
+                    let copied = partial.snapshot()
+                    if !copied.isEmpty {
+                        LocalFileIndex.shared.upsert(urls: copied)
+                        self.tabManager.reloadTabs(affectedDirectories: [destinationDirectory])
+                        self.registerCreatedUndo(urls: copied, actionName: "拷贝")
+                    }
+                    self.reportPartialFailure(title: "正在拷贝", completedCount: copied.count, error: error)
+                }
+            )
+        } else {
+            let partial = LockedList<(from: URL, to: URL)>()
+            startBackgroundOperation(
+                title: "正在移动",
+                total: urls.count,
+                scopeURLs: urls + sourceDirs + [destinationDirectory],
+                work: { onProgress in
+                    try FileOperations.moveItemsTrackingPairs(
+                        urls,
+                        to: destinationDirectory,
+                        onItemCompleted: { from, to in partial.append((from: from, to: to)) },
+                        onProgress: onProgress
+                    )
+                },
+                onSuccess: { pairs in
+                    guard !pairs.isEmpty else { return }
+                    LocalFileIndex.shared.move(pairs: pairs)
+                    self.tabManager.reloadTabs(affectedDirectories: sourceDirs + [destinationDirectory])
+                    self.registerMoveUndo(pairs: pairs, actionName: "移动")
+                    self.showToast("已移动 \(pairs.count) 项到「\(destinationDirectory.lastPathComponent)」")
+                },
+                onFailure: { error in
+                    let pairs = partial.snapshot()
+                    if !pairs.isEmpty {
+                        LocalFileIndex.shared.move(pairs: pairs)
+                        self.tabManager.reloadTabs(affectedDirectories: sourceDirs + [destinationDirectory])
+                        self.registerMoveUndo(pairs: pairs, actionName: "移动")
+                    }
+                    self.reportPartialFailure(title: "正在移动", completedCount: pairs.count, error: error)
+                }
+            )
+        }
+    }
+
+    func authorizeFolder(in activeTab: BrowserTab) {
+        if let folder = scopeManager.requestFolderAuthorization(),
+           let url = scopeManager.url(for: folder) {
+            activeTab.navigate(to: .directory(url))
+            let roots = LocalFileIndex.shared.defaultIndexRoots(scopeManager: scopeManager)
+            LocalFileIndex.shared.rebuildIndex(roots: roots)
+            showToast("已授权并添加「\(folder.displayName)」")
+        }
+    }
+}

@@ -152,9 +152,10 @@ public final class BrowserTab: ObservableObject, Identifiable {
         case .directory(let url):
             directoryMonitor?.watch(url: url)
             isLoading = true
-            let manager = scopeManager
+            let scopeToken = scopeManager?.beginAccess(to: [url])
             loadTask = Task { [weak self] in
                 let result: Result<([FileItem], Int64?), Error> = await Task.detached(priority: .userInitiated) {
+                    defer { scopeToken?.endAccess() }
                     do {
                         let list = try FileOperations.listDirectory(url: url, showHidden: showHidden)
                         let capacity = FileOperations.availableCapacity(for: url)
@@ -165,7 +166,6 @@ public final class BrowserTab: ObservableObject, Identifiable {
                 }.value
 
                 guard !Task.isCancelled, let self else { return }
-                _ = manager
                 self.isLoading = false
                 switch result {
                 case .success(let (loaded, capacity)):
@@ -184,8 +184,10 @@ public final class BrowserTab: ObservableObject, Identifiable {
             directoryMonitor?.stop()
             isLoading = true
             availableCapacityBytes = nil
+            let scopeToken = scopeManager?.beginAccess(to: [archiveURL])
             loadTask = Task { [weak self] in
                 let result: Result<[FileItem], Error> = await Task.detached(priority: .userInitiated) {
+                    defer { scopeToken?.endAccess() }
                     do {
                         let list = try ZipArchiveReader.shared.listDirectory(
                             archiveURL: archiveURL,
@@ -218,8 +220,10 @@ public final class BrowserTab: ObservableObject, Identifiable {
             availableCapacityBytes = nil
             items = []
             let roots = searchRootsForTags()
+            let scopeToken = scopeManager?.beginAccess(to: roots)
             loadTask = Task { [weak self] in
                 await Task.detached(priority: .userInitiated) {
+                    defer { scopeToken?.endAccess() }
                     FileSearchService.searchByTag(tag: tag, roots: roots) { [weak self] batch in
                         Task { @MainActor [weak self] in
                             guard let self, self.location == currentLocation else { return }
@@ -276,7 +280,15 @@ public final class BrowserTab: ObservableObject, Identifiable {
             }
         }
 
+        let searchScopeToken: SecurityScopeManager.ScopeAccessToken?
+        if case .archive(let archiveURL, _) = currentLocation, activeScope == .currentFolder {
+            searchScopeToken = scopeManager?.beginAccess(to: [archiveURL])
+        } else {
+            searchScopeToken = scopeManager?.beginAccess(to: roots)
+        }
+
         searchTask = Task { [weak self] in
+            defer { searchScopeToken?.endAccess() }
             // Short debounce so fast typing stays fluid
             try? await Task.sleep(nanoseconds: 140_000_000)
             guard !Task.isCancelled else { return }

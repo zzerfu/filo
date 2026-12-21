@@ -86,27 +86,55 @@ public enum FileOperations {
     }
 
     @discardableResult
-    public static func copyItems(_ urls: [URL], to destinationDirectory: URL) throws -> [URL] {
+    public static func copyItems(
+        _ urls: [URL],
+        to destinationDirectory: URL,
+        onItemCompleted: (@Sendable (URL) -> Void)? = nil,
+        onProgress: (@Sendable (_ completed: Int, _ total: Int, _ currentName: String) -> Void)? = nil
+    ) throws -> [URL] {
         var results: [URL] = []
         let cleanDestDir = destinationDirectory.standardizedFileURL
-        for source in urls {
+        let total = urls.count
+        for (index, source) in urls.enumerated() {
+            try Task.checkCancellation()
             let cleanSource = source.standardizedFileURL
+            onProgress?(index, total, cleanSource.lastPathComponent)
             if cleanSource.path == cleanDestDir.path || isDescendant(cleanDestDir, of: cleanSource) {
                 continue
             }
             let target = uniqueURL(in: cleanDestDir, preferredName: cleanSource.lastPathComponent, isCopy: true)
             try fm.copyItem(at: cleanSource, to: target)
             results.append(target)
+            onItemCompleted?(target)
         }
+        onProgress?(total, total, "")
         return results
     }
 
     @discardableResult
-    public static func moveItems(_ urls: [URL], to destinationDirectory: URL) throws -> [URL] {
-        var results: [URL] = []
+    public static func moveItems(
+        _ urls: [URL],
+        to destinationDirectory: URL,
+        onProgress: (@Sendable (_ completed: Int, _ total: Int, _ currentName: String) -> Void)? = nil
+    ) throws -> [URL] {
+        try moveItemsTrackingPairs(urls, to: destinationDirectory, onProgress: onProgress).map(\.to)
+    }
+
+    /// Moves items and returns exact (from, to) pairs for Undo support.
+    @discardableResult
+    public static func moveItemsTrackingPairs(
+        _ urls: [URL],
+        to destinationDirectory: URL,
+        onItemCompleted: (@Sendable (_ from: URL, _ to: URL) -> Void)? = nil,
+        onProgress: (@Sendable (_ completed: Int, _ total: Int, _ currentName: String) -> Void)? = nil
+    ) throws -> [(from: URL, to: URL)] {
+        var pairs: [(from: URL, to: URL)] = []
         let cleanDestDir = destinationDirectory.standardizedFileURL
-        for source in urls {
+        let total = urls.count
+        for (index, source) in urls.enumerated() {
+            try Task.checkCancellation()
             let cleanSource = source.standardizedFileURL
+            onProgress?(index, total, cleanSource.lastPathComponent)
             if cleanSource.deletingLastPathComponent().path == cleanDestDir.path {
                 continue
             }
@@ -115,14 +143,53 @@ public enum FileOperations {
             }
             let target = uniqueURL(in: cleanDestDir, preferredName: cleanSource.lastPathComponent, isCopy: false)
             try fm.moveItem(at: cleanSource, to: target)
-            results.append(target)
+            pairs.append((from: cleanSource, to: target))
+            onItemCompleted?(cleanSource, target)
         }
-        return results
+        onProgress?(total, total, "")
+        return pairs
     }
 
-    public static func duplicateItems(_ urls: [URL]) throws -> [URL] {
+    /// Moves items back to exact target URLs (used for Undo/Redo).
+    @discardableResult
+    public static func movePairs(
+        _ pairs: [(from: URL, to: URL)],
+        onItemCompleted: (@Sendable (_ from: URL, _ to: URL) -> Void)? = nil,
+        onProgress: (@Sendable (_ completed: Int, _ total: Int, _ currentName: String) -> Void)? = nil
+    ) throws -> [(from: URL, to: URL)] {
+        var moved: [(from: URL, to: URL)] = []
+        let total = pairs.count
+        for (index, pair) in pairs.enumerated() {
+            try Task.checkCancellation()
+            let src = pair.from.standardizedFileURL
+            let intendedDest = pair.to.standardizedFileURL
+            onProgress?(index, total, src.lastPathComponent)
+            if src.path == intendedDest.path {
+                continue
+            }
+            guard fm.fileExists(atPath: src.path) else { continue }
+            let destDir = intendedDest.deletingLastPathComponent()
+            let dest = fm.fileExists(atPath: intendedDest.path)
+                ? uniqueURL(in: destDir, preferredName: intendedDest.lastPathComponent, isCopy: false)
+                : intendedDest
+            try fm.moveItem(at: src, to: dest)
+            moved.append((from: src, to: dest))
+            onItemCompleted?(src, dest)
+        }
+        onProgress?(total, total, "")
+        return moved
+    }
+
+    public static func duplicateItems(
+        _ urls: [URL],
+        onItemCompleted: (@Sendable (URL) -> Void)? = nil,
+        onProgress: (@Sendable (_ completed: Int, _ total: Int, _ currentName: String) -> Void)? = nil
+    ) throws -> [URL] {
         var results: [URL] = []
-        for source in urls {
+        let total = urls.count
+        for (index, source) in urls.enumerated() {
+            try Task.checkCancellation()
+            onProgress?(index, total, source.lastPathComponent)
             let target = uniqueURL(
                 in: source.deletingLastPathComponent(),
                 preferredName: source.lastPathComponent,
@@ -130,14 +197,40 @@ public enum FileOperations {
             )
             try fm.copyItem(at: source, to: target)
             results.append(target)
+            onItemCompleted?(target)
         }
+        onProgress?(total, total, "")
         return results
     }
 
     public static func trashItems(_ urls: [URL]) throws {
-        for url in urls {
-            try fm.trashItem(at: url, resultingItemURL: nil)
+        _ = try trashItemsReturningLocations(urls)
+    }
+
+    /// Moves items to Trash and returns (original, trashed) pairs so Undo can restore them.
+    /// `onItemTrashed` is always invoked for every trashed item even if `resultingItemURL` is nil.
+    @discardableResult
+    public static func trashItemsReturningLocations(
+        _ urls: [URL],
+        onItemTrashed: (@Sendable (_ original: URL, _ trashed: URL?) -> Void)? = nil,
+        onProgress: (@Sendable (_ completed: Int, _ total: Int, _ currentName: String) -> Void)? = nil
+    ) throws -> [(original: URL, trashed: URL)] {
+        var pairs: [(original: URL, trashed: URL)] = []
+        let total = urls.count
+        for (index, url) in urls.enumerated() {
+            try Task.checkCancellation()
+            let clean = url.standardizedFileURL
+            onProgress?(index, total, clean.lastPathComponent)
+            var resulting: NSURL?
+            try fm.trashItem(at: clean, resultingItemURL: &resulting)
+            let trashedURL = (resulting as URL?)?.standardizedFileURL
+            if let trashedURL {
+                pairs.append((original: clean, trashed: trashedURL))
+            }
+            onItemTrashed?(clean, trashedURL)
         }
+        onProgress?(total, total, "")
+        return pairs
     }
 
     public static func setTagNames(_ tags: [String], on url: URL) throws {

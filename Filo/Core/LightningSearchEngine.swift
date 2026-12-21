@@ -169,6 +169,10 @@ public final class LocalFileIndex: ObservableObject {
     @Published public private(set) var lastIndexedDate: Date?
 
     private var indexTask: Task<Void, Never>?
+    private var rebuildEpoch: Int = 0
+    private var mutationSeq: Int = 0
+    private var inFlightUpsertCount: Int = 0
+    private var pendingInvalidations: [(seq: Int, exact: Set<String>, prefixes: [String])] = []
     nonisolated private static let skippedDirs: Set<String> = [
         ".git", "node_modules", ".Trash", ".build", "DerivedData", "Library", ".Spotlight-V100", ".fseventsd"
     ]
@@ -188,6 +192,9 @@ public final class LocalFileIndex: ObservableObject {
 
     public func rebuildIndex(roots: [URL], maxEntries: Int = 25_000, maxDepth: Int = 7) {
         indexTask?.cancel()
+        rebuildEpoch &+= 1
+        let epoch = rebuildEpoch
+        pendingInvalidations.removeAll()
         isIndexing = true
 
         indexTask = Task { [weak self] in
@@ -250,11 +257,200 @@ public final class LocalFileIndex: ObservableObject {
                 return results
             }.value
 
-            guard !Task.isCancelled, let self else { return }
+            guard !Task.isCancelled, let self, self.rebuildEpoch == epoch else { return }
             self.entries = built
             self.isIndexing = false
             self.lastIndexedDate = Date()
         }
+    }
+
+    // MARK: - Incremental Updates
+
+    /// Incrementally inserts or refreshes entries for newly created, copied, or modified URLs.
+    @discardableResult
+    public func upsert(urls: [URL]) -> Task<Void, Never> {
+        guard !urls.isEmpty else { return Task {} }
+        let cleanURLs = urls.map(\.standardizedFileURL)
+        let startEpoch = rebuildEpoch
+        let startSeq = mutationSeq
+        inFlightUpsertCount += 1
+
+        return Task { [weak self] in
+            let updated: [IndexedFileEntry] = await Task.detached(priority: .utility) {
+                let fm = FileManager.default
+                let keys: Set<URLResourceKey> = [
+                    .nameKey, .isDirectoryKey, .isPackageKey, .isSymbolicLinkKey,
+                    .fileSizeKey, .contentModificationDateKey, .tagNamesKey
+                ]
+                var built: [IndexedFileEntry] = []
+                for url in cleanURLs where fm.fileExists(atPath: url.path) {
+                    if let entry = Self.makeEntry(for: url, keys: keys) {
+                        built.append(entry)
+                    }
+                }
+                return built
+            }.value
+
+            guard let self else { return }
+            let invalidations = self.pendingInvalidations.filter { $0.seq > startSeq }
+            self.inFlightUpsertCount = max(0, self.inFlightUpsertCount - 1)
+            if self.inFlightUpsertCount == 0 {
+                self.pendingInvalidations.removeAll()
+            }
+
+            // Discard stale updates if a full rebuild occurred while reading disk metadata.
+            guard self.rebuildEpoch == startEpoch, !updated.isEmpty else { return }
+
+            let fresh = updated.filter { entry in
+                !invalidations.contains { inv in
+                    inv.exact.contains(entry.path) || inv.prefixes.contains { entry.path.hasPrefix($0) }
+                }
+            }
+            guard !fresh.isEmpty else { return }
+
+            // Use uniquingKeysWith so unexpected duplicate IDs never trap.
+            var indexByID = Dictionary(
+                self.entries.enumerated().map { ($0.element.id, $0.offset) },
+                uniquingKeysWith: { _, last in last }
+            )
+            for entry in fresh {
+                if let idx = indexByID[entry.id] {
+                    self.entries[idx] = entry
+                } else {
+                    indexByID[entry.id] = self.entries.count
+                    self.entries.append(entry)
+                }
+            }
+            self.lastIndexedDate = Date()
+        }
+    }
+
+    /// Incrementally removes deleted or trashed URLs (and any indexed descendants of removed directories).
+    public func remove(urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        let removedPaths = urls.map { $0.standardizedFileURL.path }
+        let prefixes = removedPaths.map { $0 == "/" ? "/" : $0 + "/" }
+        let exactSet = Set(removedPaths)
+        recordInvalidation(exact: exactSet, prefixes: prefixes)
+
+        guard !entries.isEmpty else { return }
+        entries.removeAll { entry in
+            if exactSet.contains(entry.path) { return true }
+            return prefixes.contains { entry.path.hasPrefix($0) }
+        }
+        lastIndexedDate = Date()
+    }
+
+    /// Incrementally updates paths when items are renamed or moved in a single pass
+    /// (avoiding chained double-rewrites and duplicate IDs).
+    public func move(pairs: [(from: URL, to: URL)]) {
+        guard !pairs.isEmpty else { return }
+        let normalized = pairs
+            .map { (from: $0.from.standardizedFileURL, to: $0.to.standardizedFileURL) }
+            .filter { $0.from.path != $0.to.path }
+        guard !normalized.isEmpty else { return }
+
+        let oldExact = Set(normalized.map(\.from.path))
+        let oldPrefixes = normalized.map { p -> String in
+            let path = p.from.path
+            return path == "/" ? "/" : path + "/"
+        }
+        recordInvalidation(exact: oldExact, prefixes: oldPrefixes)
+
+        // Build lookup rules: prefer longest matching prefix for nested moves.
+        let rules = normalized
+            .map { (oldPath: $0.from.path, oldPrefix: $0.from.path == "/" ? "/" : $0.from.path + "/", newURL: $0.to, newPath: $0.to.path) }
+            .sorted { $0.oldPath.count > $1.oldPath.count }
+
+        var matchedExactOldPaths = Set<String>()
+        var updatedEntries: [IndexedFileEntry] = []
+        updatedEntries.reserveCapacity(entries.count)
+        var positionByID: [String: Int] = [:]
+
+        for current in entries {
+            let rewritten: IndexedFileEntry
+            if let rule = rules.first(where: { current.path == $0.oldPath }) {
+                matchedExactOldPaths.insert(rule.oldPath)
+                let newName = rule.newURL.lastPathComponent
+                let newExt = current.isDirectory ? "" : (newName as NSString).pathExtension.lowercased()
+                rewritten = IndexedFileEntry(
+                    id: rule.newPath,
+                    url: rule.newURL,
+                    name: newName,
+                    path: rule.newPath,
+                    ext: newExt,
+                    isDirectory: current.isDirectory,
+                    fileSize: current.fileSize,
+                    modificationDate: current.modificationDate,
+                    tagNames: current.tagNames,
+                    category: LightningFileCategory.classify(ext: newExt, isDirectory: current.isDirectory)
+                )
+            } else if let rule = rules.first(where: { current.path.hasPrefix($0.oldPrefix) }) {
+                let suffix = String(current.path.dropFirst(rule.oldPrefix.count))
+                let childNewPath = (rule.newPath as NSString).appendingPathComponent(suffix)
+                let childNewURL = URL(fileURLWithPath: childNewPath)
+                rewritten = IndexedFileEntry(
+                    id: childNewPath,
+                    url: childNewURL,
+                    name: current.name,
+                    path: childNewPath,
+                    ext: current.ext,
+                    isDirectory: current.isDirectory,
+                    fileSize: current.fileSize,
+                    modificationDate: current.modificationDate,
+                    tagNames: current.tagNames,
+                    category: current.category
+                )
+            } else {
+                rewritten = current
+            }
+
+            if let existingIdx = positionByID[rewritten.id] {
+                // Keep moved/newer entry over a stale entry occupying the same destination path.
+                if rewritten.path != current.path {
+                    updatedEntries[existingIdx] = rewritten
+                }
+            } else {
+                positionByID[rewritten.id] = updatedEntries.count
+                updatedEntries.append(rewritten)
+            }
+        }
+
+        entries = updatedEntries
+        let missingTargets = rules
+            .filter { !matchedExactOldPaths.contains($0.oldPath) }
+            .map(\.newURL)
+        if !missingTargets.isEmpty {
+            upsert(urls: missingTargets)
+        }
+        lastIndexedDate = Date()
+    }
+
+    private func recordInvalidation(exact: Set<String>, prefixes: [String]) {
+        mutationSeq &+= 1
+        if inFlightUpsertCount > 0 {
+            pendingInvalidations.append((seq: mutationSeq, exact: exact, prefixes: prefixes))
+        }
+    }
+
+    nonisolated private static func makeEntry(for url: URL, keys: Set<URLResourceKey>) -> IndexedFileEntry? {
+        let clean = url.standardizedFileURL
+        let vals = try? clean.resourceValues(forKeys: keys)
+        let name = vals?.name ?? clean.lastPathComponent
+        let isDir = (vals?.isDirectory ?? false) && !(vals?.isPackage ?? false)
+        let ext = isDir ? "" : (name as NSString).pathExtension.lowercased()
+        return IndexedFileEntry(
+            id: clean.path,
+            url: clean,
+            name: name,
+            path: clean.path,
+            ext: ext,
+            isDirectory: isDir,
+            fileSize: Int64(vals?.fileSize ?? 0),
+            modificationDate: vals?.contentModificationDate,
+            tagNames: vals?.tagNames ?? [],
+            category: LightningFileCategory.classify(ext: ext, isDirectory: isDir)
+        )
     }
 
     nonisolated public static func filter(

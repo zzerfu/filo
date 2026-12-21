@@ -459,6 +459,34 @@ final class FiloNSCollectionView: NSCollectionView {
     }
 }
 
+private enum IconThumbnailCache {
+    static let shared: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 400
+        cache.totalCostLimit = 64 * 1024 * 1024 // 64 MB
+        return cache
+    }()
+
+    static func key(for item: FileItem, pixelSize: Int, scale: CGFloat) -> NSString {
+        let path = item.url?.standardizedFileURL.path ?? item.id
+        let mtimeMs = Int64(((item.modificationDate?.timeIntervalSince1970 ?? 0) * 1000).rounded())
+        let scaleBucket = Int((scale * 10).rounded())
+        return "\(path)|\(mtimeMs)|\(pixelSize)|\(scaleBucket)" as NSString
+    }
+
+    static func estimatedCost(for image: NSImage) -> Int {
+        var maxBytes = 0
+        for rep in image.representations where rep.pixelsWide > 0 && rep.pixelsHigh > 0 {
+            let bytes = rep.pixelsWide * rep.pixelsHigh * 4
+            if bytes > maxBytes { maxBytes = bytes }
+        }
+        if maxBytes > 0 { return maxBytes }
+        let w = max(1, Int((image.size.width * 2).rounded()))
+        let h = max(1, Int((image.size.height * 2).rounded()))
+        return w * h * 4
+    }
+}
+
 final class FiloIconCollectionItem: NSCollectionViewItem {
     static let identifier = NSUserInterfaceItemIdentifier("FiloIconCollectionItem")
 
@@ -471,7 +499,18 @@ final class FiloIconCollectionItem: NSCollectionViewItem {
     private var iconHeightConstraint: NSLayoutConstraint?
     private var editingWidthConstraint: NSLayoutConstraint?
     private var currentItemID: String?
+    private var activeThumbnailRequest: QLThumbnailGenerator.Request?
     private var onDoubleClick: (() -> Void)?
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        if let req = activeThumbnailRequest {
+            QLThumbnailGenerator.shared.cancel(req)
+            activeThumbnailRequest = nil
+        }
+        currentItemID = nil
+        onDoubleClick = nil
+    }
 
     override var isSelected: Bool {
         didSet { updateSelectionAppearance() }
@@ -567,6 +606,11 @@ final class FiloIconCollectionItem: NSCollectionViewItem {
         delegate: NSTextFieldDelegate,
         onDoubleClick: @escaping () -> Void
     ) {
+        if let prevReq = activeThumbnailRequest {
+            QLThumbnailGenerator.shared.cancel(prevReq)
+            activeThumbnailRequest = nil
+        }
+
         self.currentItemID = item.id
         self.onDoubleClick = onDoubleClick
         iconWidthConstraint?.constant = iconSize
@@ -582,8 +626,6 @@ final class FiloIconCollectionItem: NSCollectionViewItem {
         titleField.isBordered = false
         titleField.drawsBackground = false
         view.alphaValue = isCut ? 0.45 : 1.0
-
-        thumbImageView.image = item.icon(size: iconSize)
 
         tagStack.arrangedSubviews.forEach {
             tagStack.removeArrangedSubview($0)
@@ -604,25 +646,48 @@ final class FiloIconCollectionItem: NSCollectionViewItem {
             tagStack.addArrangedSubview(dot)
         }
 
-        // Load real Finder-style QuickLook thumbnails asynchronously for disk files.
+        // Load real Finder-style QuickLook thumbnails with bounded NSCache and reuse cancellation.
         if let url = item.url, !item.isDirectory {
-            let expectedID = item.id
-            let requestSize = CGSize(width: max(64, iconSize - 12), height: max(64, iconSize - 12))
-            let scale = NSScreen.main?.backingScaleFactor ?? 2.0
-            let req = QLThumbnailGenerator.Request(
-                fileAt: url,
-                size: requestSize,
-                scale: scale,
-                representationTypes: .thumbnail
-            )
-            QLThumbnailGenerator.shared.generateBestRepresentation(for: req) { [weak self] rep, _ in
-                guard let rep else { return }
-                let nsImage = rep.nsImage
-                DispatchQueue.main.async {
-                    guard let self, self.currentItemID == expectedID else { return }
-                    self.thumbImageView.image = nsImage
+            let requestEdge = max(64, iconSize - 12)
+            let pixelBucket = Int((requestEdge / 16.0).rounded() * 16.0)
+            let scale = view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+            let cacheKey = IconThumbnailCache.key(for: item, pixelSize: pixelBucket, scale: scale)
+
+            if let cached = IconThumbnailCache.shared.object(forKey: cacheKey) {
+                thumbImageView.image = cached
+            } else {
+                thumbImageView.image = item.icon(size: iconSize)
+                let expectedID = item.id
+                let requestSize = CGSize(width: requestEdge, height: requestEdge)
+                let req = QLThumbnailGenerator.Request(
+                    fileAt: url,
+                    size: requestSize,
+                    scale: scale,
+                    representationTypes: .thumbnail
+                )
+                activeThumbnailRequest = req
+                QLThumbnailGenerator.shared.generateBestRepresentation(for: req) { [weak self] rep, _ in
+                    let nsImage = rep?.nsImage
+                    if let nsImage {
+                        IconThumbnailCache.shared.setObject(
+                            nsImage,
+                            forKey: cacheKey,
+                            cost: IconThumbnailCache.estimatedCost(for: nsImage)
+                        )
+                    }
+                    DispatchQueue.main.async {
+                        guard let self, self.currentItemID == expectedID else { return }
+                        if self.activeThumbnailRequest === req {
+                            self.activeThumbnailRequest = nil
+                        }
+                        if let nsImage {
+                            self.thumbImageView.image = nsImage
+                        }
+                    }
                 }
             }
+        } else {
+            thumbImageView.image = item.icon(size: iconSize)
         }
 
         updateSelectionAppearance()

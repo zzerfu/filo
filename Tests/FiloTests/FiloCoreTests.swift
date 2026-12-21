@@ -233,7 +233,8 @@ struct FiloCoreTests {
         let parsed = ParsedLightningQuery.parse("report ext:pdf,md size:>2mb in:docs tag:红色 content:预算")
         #expect(parsed.freeTerms == ["report"])
         #expect(parsed.extensions == Set(["pdf", "md"]))
-        #expect(parsed.minBytes == 2 * 1024 * 1024)
+        let expectedMinBytes: Int64 = 2 * 1024 * 1024
+        #expect(parsed.minBytes == expectedMinBytes)
         #expect(parsed.pathFilters == ["docs"])
         #expect(parsed.tagFilters == ["红色"])
         #expect(parsed.contentTerms == ["预算"])
@@ -259,5 +260,313 @@ struct FiloCoreTests {
         #expect(SplitLayout.twoHorizontal.paneCount == 2)
         #expect(SplitLayout.leftOneRightTwo.paneCount == 3)
         #expect(SplitLayout.gridFour.paneCount == 4)
+    }
+
+    @Test("FileOperations supports move tracking, pair restore, and trash/restore round-trip")
+    func fileOperationsUndoPrimitives() throws {
+        let root = try makeTempDir()
+        let dest = try makeTempDir()
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: dest)
+        }
+
+        let fileA = root.appendingPathComponent("alpha.txt")
+        try "hello undo".write(to: fileA, atomically: true, encoding: .utf8)
+
+        let movedPairs = try FileOperations.moveItemsTrackingPairs([fileA], to: dest)
+        #expect(movedPairs.count == 1)
+        #expect(movedPairs[0].from.standardizedFileURL.path == fileA.standardizedFileURL.path)
+        #expect(FileManager.default.fileExists(atPath: movedPairs[0].to.path))
+        #expect(!FileManager.default.fileExists(atPath: fileA.path))
+
+        // Undo move via movePairs
+        let restored = try FileOperations.movePairs(movedPairs.map { (from: $0.to, to: $0.from) })
+        #expect(restored.count == 1)
+        #expect(FileManager.default.fileExists(atPath: fileA.path))
+
+        // Trash & restore round-trip (skipped gracefully if test runner sandbox denies ~/.Trash access)
+        do {
+            let trashedPairs = try FileOperations.trashItemsReturningLocations([fileA])
+            #expect(trashedPairs.count == 1)
+            #expect(!FileManager.default.fileExists(atPath: fileA.path))
+            #expect(FileManager.default.fileExists(atPath: trashedPairs[0].trashed.path))
+
+            let unTrashed = try FileOperations.movePairs(trashedPairs.map { (from: $0.trashed, to: $0.original) })
+            #expect(unTrashed.count == 1)
+            #expect(FileManager.default.fileExists(atPath: fileA.path))
+        } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileWriteNoPermissionError {
+            // Sandboxed CLI test runners cannot write to ~/.Trash; movePairs/moveItemsTrackingPairs above already verified.
+        }
+    }
+
+    @Test("LocalFileIndex supports incremental upsert, move, and remove")
+    @MainActor
+    func localFileIndexIncrementalUpdates() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let file1 = root.appendingPathComponent("unique_filo_inc_1.txt")
+        let file2 = root.appendingPathComponent("unique_filo_inc_2.txt")
+        try "v1".write(to: file1, atomically: true, encoding: .utf8)
+
+        let index = LocalFileIndex.shared
+        await index.upsert(urls: [file1]).value
+        #expect(LocalFileIndex.filter(entries: index.entries, rawQuery: "unique_filo_inc_1", category: .all, searchContent: false).contains {
+            $0.entry.url.standardizedFileURL.path == file1.standardizedFileURL.path
+        })
+
+        try FileManager.default.moveItem(at: file1, to: file2)
+        index.move(pairs: [(from: file1, to: file2)])
+        #expect(!LocalFileIndex.filter(entries: index.entries, rawQuery: "unique_filo_inc_1", category: .all, searchContent: false).contains {
+            $0.entry.url.standardizedFileURL.path == file1.standardizedFileURL.path
+        })
+        #expect(LocalFileIndex.filter(entries: index.entries, rawQuery: "unique_filo_inc_2", category: .all, searchContent: false).contains {
+            $0.entry.url.standardizedFileURL.path == file2.standardizedFileURL.path
+        })
+
+        index.remove(urls: [file2])
+        #expect(!LocalFileIndex.filter(entries: index.entries, rawQuery: "unique_filo_inc_2", category: .all, searchContent: false).contains {
+            $0.entry.url.standardizedFileURL.path == file2.standardizedFileURL.path
+        })
+    }
+
+    @Test("FileOperations reports progress and respects task cancellation")
+    func fileOperationsProgressAndCancellation() async throws {
+        let root = try makeTempDir()
+        let dest = try makeTempDir()
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: dest)
+        }
+
+        let f1 = root.appendingPathComponent("p1.txt")
+        let f2 = root.appendingPathComponent("p2.txt")
+        try "1".write(to: f1, atomically: true, encoding: .utf8)
+        try "2".write(to: f2, atomically: true, encoding: .utf8)
+
+        final class ProgressRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var events: [(Int, Int)] = []
+            func append(_ pair: (Int, Int)) {
+                lock.lock()
+                events.append(pair)
+                lock.unlock()
+            }
+            func snapshot() -> [(Int, Int)] {
+                lock.lock()
+                defer { lock.unlock() }
+                return events
+            }
+        }
+        let recorder = ProgressRecorder()
+        let copied = try FileOperations.copyItems(
+            [f1, f2],
+            to: dest,
+            onProgress: { completed, total, _ in
+                recorder.append((completed, total))
+            }
+        )
+        let reported = recorder.snapshot()
+        #expect(copied.count == 2)
+        #expect(reported.count >= 2)
+        #expect(reported.last?.0 == 2 && reported.last?.1 == 2)
+
+        // Verify cancelled task aborts deterministically with CancellationError
+        let (gateStream, gateContinuation) = AsyncStream<Void>.makeStream()
+        let cancelledTask = Task {
+            for await _ in gateStream { break }
+            return try FileOperations.copyItems([f1, f2], to: dest)
+        }
+        cancelledTask.cancel()
+        gateContinuation.finish()
+        do {
+            _ = try await cancelledTask.value
+            Issue.record("Expected copyItems on a cancelled task to throw CancellationError")
+        } catch is CancellationError {
+            // Expected cancellation path
+        }
+    }
+
+    @Test("FileOperations movePairs reports progress and skips identical src/dest")
+    func fileOperationsMovePairsGuardAndProgress() throws {
+        let root = try makeTempDir()
+        let dest = try makeTempDir()
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: dest)
+        }
+
+        let file = root.appendingPathComponent("same.txt")
+        try "content".write(to: file, atomically: true, encoding: .utf8)
+
+        // Identical source and destination must be a no-op (never rename to "same 2.txt").
+        let skipped = try FileOperations.movePairs([(from: file, to: file)])
+        #expect(skipped.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("same 2.txt").path))
+
+        let movedTarget = dest.appendingPathComponent("same.txt")
+        final class CounterBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var progressEvents = 0
+            var completedItems = 0
+            func incProgress() { lock.lock(); progressEvents += 1; lock.unlock() }
+            func incCompleted() { lock.lock(); completedItems += 1; lock.unlock() }
+        }
+        let counts = CounterBox()
+        let moved = try FileOperations.movePairs(
+            [(from: file, to: movedTarget)],
+            onItemCompleted: { _, _ in counts.incCompleted() },
+            onProgress: { _, _, _ in counts.incProgress() }
+        )
+        #expect(moved.count == 1)
+        #expect(counts.completedItems == 1)
+        #expect(counts.progressEvents >= 2)
+        #expect(FileManager.default.fileExists(atPath: movedTarget.path))
+    }
+
+    @Test("LocalFileIndex handles duplicate-ID upsert, overlapping moves, and upsert-remove race")
+    @MainActor
+    func localFileIndexSafetyAndRaces() async throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let a = root.appendingPathComponent("race_a.txt")
+        let b = root.appendingPathComponent("race_b.txt")
+        let c = root.appendingPathComponent("race_c.txt")
+        try "a".write(to: a, atomically: true, encoding: .utf8)
+        try "b".write(to: b, atomically: true, encoding: .utf8)
+
+        let fixedDate = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: fixedDate], ofItemAtPath: a.path)
+
+        let index = LocalFileIndex.shared
+        defer { index.remove(urls: [a, b, c]) }
+
+        await index.upsert(urls: [a, b]).value
+        let origMtime = index.entries.first(where: { $0.path == a.standardizedFileURL.path })?.modificationDate
+
+        // Overlapping move pairs: a -> b and b -> c must happen in a single pass (a ends at b, NOT c).
+        index.move(pairs: [(from: a, to: b), (from: b, to: c)])
+        #expect(!index.entries.contains(where: { $0.path == a.standardizedFileURL.path }))
+        #expect(index.entries.filter { $0.path == b.standardizedFileURL.path }.count == 1)
+        #expect(index.entries.filter { $0.path == c.standardizedFileURL.path }.count == 1)
+
+        let movedEntry = index.entries.first(where: { $0.path == b.standardizedFileURL.path })
+        #expect(movedEntry?.modificationDate == origMtime)
+
+        // Calling upsert right after overlapping move must never trap on duplicate keys.
+        await index.upsert(urls: [a, b]).value
+
+        // Starting upsert and immediately removing must not resurrect the removed entry.
+        let d = root.appendingPathComponent("race_d.txt")
+        try "d".write(to: d, atomically: true, encoding: .utf8)
+        let pending = index.upsert(urls: [d])
+        index.remove(urls: [d])
+        await pending.value
+        #expect(!index.entries.contains(where: { $0.path == d.standardizedFileURL.path }))
+    }
+
+    @Test("ArchiveCompressor handles plain, encrypted PTY, dash filenames, and preserves target on failure")
+    func archiveCompressorEndToEnd() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let dashFile = root.appendingPathComponent("-secret.txt")
+        let payload = "filo-secret-payload"
+        try payload.write(to: dashFile, atomically: true, encoding: .utf8)
+
+        let plainZip = root.appendingPathComponent("plain.zip")
+        try ArchiveCompressor.compress(
+            sources: [dashFile],
+            baseDirectory: root,
+            destination: plainZip,
+            password: nil
+        )
+        #expect(FileManager.default.fileExists(atPath: plainZip.path))
+        let plainList = try ZipArchiveReader().listDirectory(archiveURL: plainZip, innerPath: "", showHidden: false)
+        #expect(plainList.contains { $0.name == "-secret.txt" })
+
+        // Invalid password characters must fail before replacing an existing archive.
+        try "sentinel".write(to: plainZip, atomically: true, encoding: .utf8)
+        #expect(throws: ArchiveCompressError.self) {
+            try ArchiveCompressor.compress(
+                sources: [dashFile],
+                baseDirectory: root,
+                destination: plainZip,
+                password: "bad\rpassword"
+            )
+        }
+        #expect((try String(contentsOf: plainZip, encoding: .utf8)) == "sentinel")
+
+        // Encrypted archive via forkpty must complete cleanly (no hang) and decrypt with unzip.
+        let encryptedZip = root.appendingPathComponent("encrypted.zip")
+        let testPassword = "Filo!Pty#2026"
+        try ArchiveCompressor.compress(
+            sources: [dashFile],
+            baseDirectory: root,
+            destination: encryptedZip,
+            password: testPassword,
+            timeoutSeconds: 15
+        )
+        #expect(FileManager.default.fileExists(atPath: encryptedZip.path))
+
+        let entries = try ZipArchiveReader().listDirectory(archiveURL: encryptedZip, innerPath: "", showHidden: false)
+        #expect(entries.first?.archiveInfo?.isEncrypted == true)
+
+        // Verify unzip can extract with the exact password and payload matches.
+        let extractDir = root.appendingPathComponent("out")
+        try FileManager.default.createDirectory(at: extractDir, withIntermediateDirectories: true)
+        let unzip = Process()
+        unzip.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+        unzip.arguments = ["-q", "-P", testPassword, encryptedZip.path, "-d", extractDir.path]
+        try unzip.run()
+        unzip.waitUntilExit()
+        #expect(unzip.terminationStatus == 0)
+        let extracted = try String(contentsOf: extractDir.appendingPathComponent("-secret.txt"), encoding: .utf8)
+        #expect(extracted == payload)
+
+        // No leftover temp archives.
+        let leftover = try FileManager.default.contentsOfDirectory(atPath: root.path).filter { $0.hasPrefix(".filo-tmp-") }
+        #expect(leftover.isEmpty)
+    }
+
+    @Test("SecurityScopeManager manages multi-URL access tokens idempotently")
+    @MainActor
+    func securityScopeTokenLifecycle() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let suiteName = "app.filo.scope.tests.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            Issue.record("Failed to create UserDefaults suite")
+            return
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let manager = SecurityScopeManager(defaults: defaults)
+        let token = manager.beginAccess(to: [root, root])
+        token.endAccess()
+        token.endAccess() // Idempotent second call must not crash
+
+        let count = manager.withAccess(to: [root]) { urls in
+            urls.count
+        }
+        #expect(count == 1)
+    }
+
+    @Test("ZipArchiveReader throws on invalid archive data")
+    func zipArchiveInvalidInputThrows() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let badZip = root.appendingPathComponent("corrupt.zip")
+        try "not a zip archive".write(to: badZip, atomically: true, encoding: .utf8)
+
+        let reader = ZipArchiveReader()
+        #expect(throws: (any Error).self) {
+            _ = try reader.listDirectory(archiveURL: badZip, innerPath: "", showHidden: false)
+        }
     }
 }
