@@ -1,0 +1,17 @@
+# macOS
+.DS_Store
+*.swp
+*~
+
+# Swift Package Manager & build artifacts
+.build/
+.swiftpm/
+build/
+DerivedData/
+
+# Xcode user state
+*.xcuserstate
+xcuserdata/
+
+# Local agent instructions (contains local research notes)
+AGENTS.md

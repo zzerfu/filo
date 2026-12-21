@@ -1,0 +1,192 @@
+import AppKit
+import FiloCore
+import SwiftUI
+
+struct FileInfoPanel: View {
+    let item: FileItem
+    let onRename: (String) -> Void
+    let onToggleTag: (FinderTag) -> Void
+    let onClose: () -> Void
+
+    @State private var editedName: String = ""
+    @State private var childCount: Int?
+    @State private var zipSummary: ZipSummary?
+    @State private var permissions: String = "--"
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Header
+            HStack(spacing: 12) {
+                Image(nsImage: item.icon(size: 48))
+                    .resizable()
+                    .frame(width: 48, height: 48)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    if item.url != nil {
+                        TextField("名称", text: $editedName, onCommit: {
+                            let trimmed = editedName.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !trimmed.isEmpty && trimmed != item.name {
+                                onRename(trimmed)
+                            }
+                        })
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 13, weight: .semibold))
+                    } else {
+                        Text(item.displayName)
+                            .font(.system(size: 14, weight: .semibold))
+                            .lineLimit(2)
+                    }
+
+                    Text(sizeSubtitle)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+            }
+            .padding(16)
+
+            Form {
+                Section("通用") {
+                    infoRow("种类", item.kindDescription)
+                    infoRow("位置", item.parentPath, monospaced: false)
+                    if let zipSummary {
+                        infoRow("压缩包内容", "\(zipSummary.fileCount) 个文件，\(zipSummary.directoryCount) 个文件夹")
+                        infoRow("解压后大小", FileFormatting.formatUnsignedSize(zipSummary.totalUncompressedSize))
+                        infoRow("压缩后大小", FileFormatting.formatUnsignedSize(zipSummary.totalCompressedSize))
+                    } else if let info = item.archiveInfo, !item.isDirectory {
+                        infoRow("解压后大小", FileFormatting.formatUnsignedSize(info.uncompressedSize))
+                        infoRow("压缩后大小", FileFormatting.formatUnsignedSize(info.compressedSize))
+                        infoRow("加密状态", info.isEncrypted ? "已加密" : "未加密")
+                    } else if let childCount, item.isNavigableFolder {
+                        infoRow("包含项目", "\(childCount) 项")
+                    } else {
+                        infoRow("大小", FileFormatting.formatSize(item.fileSize))
+                    }
+                    infoRow("创建时间", FileFormatting.formatFullDate(item.creationDate))
+                    infoRow("修改时间", FileFormatting.formatFullDate(item.modificationDate))
+                }
+
+                if item.url != nil {
+                    Section("标签") {
+                        HStack(spacing: 8) {
+                            ForEach(FinderTag.allCases) { tag in
+                                let active = item.finderTags.contains(tag)
+                                Button {
+                                    onToggleTag(tag)
+                                } label: {
+                                    Circle()
+                                        .fill(tag.color)
+                                        .frame(width: 18, height: 18)
+                                        .overlay(
+                                            Circle()
+                                                .strokeBorder(active ? Color.primary.opacity(0.65) : Color.primary.opacity(0.18), lineWidth: active ? 2 : 0.6)
+                                        )
+                                        .overlay {
+                                            if active {
+                                                Circle()
+                                                    .fill(.white)
+                                                    .frame(width: 6, height: 6)
+                                            }
+                                        }
+                                }
+                                .buttonStyle(.plain)
+                                .help(tag.displayName)
+                            }
+                            Spacer()
+                        }
+                        .padding(.vertical, 2)
+                    }
+
+                    Section("权限与路径") {
+                        infoRow("POSIX 权限", permissions, monospaced: true)
+                        HStack(alignment: .top) {
+                            Text("完整路径")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 78, alignment: .trailing)
+                            Text(item.fullPath)
+                                .font(.system(size: 11, design: .monospaced))
+                                .textSelection(.enabled)
+                                .lineLimit(3)
+                        }
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .filoScrollEdgeSoft()
+
+            HStack {
+                if let url = item.url {
+                    Button("在访达中显示") {
+                        FileOperations.revealInFinder([url])
+                    }
+                    .filoGlassButton()
+                }
+                Button("拷贝路径") {
+                    FileClipboard.shared.copyText(item.fullPath)
+                }
+                .filoGlassButton()
+                Spacer()
+                Button("完成") {
+                    let trimmed = editedName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if item.url != nil && !trimmed.isEmpty && trimmed != item.name {
+                        onRename(trimmed)
+                    }
+                    onClose()
+                }
+                .keyboardShortcut(.defaultAction)
+                .filoGlassButton(prominent: true)
+            }
+            .padding(14)
+        }
+        .frame(width: 390, height: 470)
+        .onAppear {
+            editedName = item.name
+            loadExtraDetails()
+        }
+    }
+
+    private var sizeSubtitle: String {
+        if let zipSummary {
+            return "\(zipSummary.fileCount) 个文件 · \(FileFormatting.formatUnsignedSize(zipSummary.totalCompressedSize))"
+        }
+        if item.isNavigableFolder, let childCount {
+            return "\(childCount) 项 · 文件夹"
+        }
+        return FileFormatting.formatSize(item.fileSize)
+    }
+
+    private func infoRow(_ label: String, _ value: String, monospaced: Bool = false) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(label)
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .frame(width: 78, alignment: .trailing)
+            Text(value)
+                .font(monospaced ? .system(size: 11.5, design: .monospaced) : .system(size: 12))
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func loadExtraDetails() {
+        guard let url = item.url else { return }
+        permissions = FileOperations.posixPermissionsString(for: url)
+        if item.isNavigableFolder {
+            Task.detached {
+                let count = FileOperations.countDirectChildren(in: url)
+                await MainActor.run {
+                    self.childCount = count
+                }
+            }
+        } else if item.isBrowseableZip {
+            Task.detached {
+                let summary = try? ZipArchiveReader.shared.summary(from: url)
+                await MainActor.run {
+                    self.zipSummary = summary
+                }
+            }
+        }
+    }
+}

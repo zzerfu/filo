@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>zh_CN</string>
+	<key>CFBundleDisplayName</key>
+	<string>Filo</string>
+	<key>CFBundleExecutable</key>
+	<string>Filo</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIdentifier</key>
+	<string>app.filo.macos</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>zh_CN</string>
+		<string>en</string>
+	</array>
+	<key>CFBundleName</key>
+	<string>Filo</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.0</string>
+	<key>CFBundleVersion</key>
+	<string>14</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.utilities</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Filo 需要访问桌面以浏览、预览和整理你的文件，所有操作均在本地完成。</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Filo 需要访问文稿文件夹以浏览、预览和整理你的文件，所有操作均在本地完成。</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Filo 需要访问下载文件夹以浏览、预览和整理你的文件，所有操作均在本地完成。</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>Copyright © 2026 zzerfu Contributors. MIT License.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Filo 需要访问已挂载的网络卷以浏览、预览和管理其中的文件。</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Filo 需要访问外接存储设备以浏览、预览和管理其中的文件。</string>
+</dict>
+</plist>
