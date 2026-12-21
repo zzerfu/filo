@@ -13,7 +13,7 @@ private enum LoadedPreviewContent {
     case loading
     case image(NSImage, dimensions: String)
     case pdf(PDFDocument, pageCount: Int)
-    case web(htmlOrSVG: String, baseURL: URL?, isSVG: Bool)
+    case web(htmlOrSVG: String, fileURL: URL?, baseURL: URL?, isSVG: Bool)
     case text(String, isMarkdown: Bool, isTruncated: Bool)
     case media(URL)
     case quickLookView(URL)
@@ -317,7 +317,7 @@ struct PreviewInspectorView: View {
         case .pdf(let document, _):
             PDFKitPreviewView(document: document)
 
-        case .web(let markup, let baseURL, let isSVG):
+        case .web(let markup, let fileURL, let baseURL, let isSVG):
             VStack(spacing: 0) {
                 HStack(spacing: 6) {
                     Picker("", selection: $showMarkdownSource) {
@@ -344,7 +344,8 @@ struct PreviewInspectorView: View {
                             .padding(10)
                     }
                 } else {
-                    WebContentPreviewView(markup: markup, baseURL: baseURL, isSVG: isSVG)
+                    WebContentPreviewView(markup: markup, fileURL: fileURL, baseURL: baseURL, isSVG: isSVG)
+                        .id(isSVG ? "svg" : "html")
                 }
             }
 
@@ -770,7 +771,12 @@ private enum PreviewLoader {
                 do {
                     let data = try Data(contentsOf: url)
                     let markup = decodeText(data.prefix(maxTextBytes * 2))
-                    return .web(htmlOrSVG: markup, baseURL: url.deletingLastPathComponent(), isSVG: isSVG)
+                    return .web(
+                        htmlOrSVG: markup,
+                        fileURL: isSVG ? nil : url,
+                        baseURL: url.deletingLastPathComponent(),
+                        isSVG: isSVG
+                    )
                 } catch {
                     return .error(error.localizedDescription)
                 }
@@ -846,7 +852,7 @@ private enum PreviewLoader {
                         innerPath: innerPath,
                         maxBytes: maxTextBytes * 2
                     )
-                    return .web(htmlOrSVG: decodeText(data), baseURL: nil, isSVG: isSVG)
+                    return .web(htmlOrSVG: decodeText(data), fileURL: nil, baseURL: nil, isSVG: isSVG)
                 } catch {
                     return .error(error.localizedDescription)
                 }
@@ -957,30 +963,46 @@ private enum PreviewLoader {
 
 private struct WebContentPreviewView: NSViewRepresentable {
     let markup: String
+    let fileURL: URL?
     let baseURL: URL?
     let isSVG: Bool
 
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
-        config.defaultWebpagePreferences.allowsContentJavaScript = false
+        // Enable JS & local sibling CSS/JS/asset access for HTML previews; keep standalone SVGs script-free.
+        config.defaultWebpagePreferences.allowsContentJavaScript = !isSVG
+        if !isSVG {
+            config.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
+        }
         let webView = WKWebView(frame: .zero, configuration: config)
-        webView.setValue(false, forKey: "drawsBackground")
+        webView.setValue(!isSVG, forKey: "drawsBackground")
         load(into: webView)
         return webView
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
-        if context.coordinator.lastMarkup != markup {
+        let changed = context.coordinator.lastURL?.standardizedFileURL != fileURL?.standardizedFileURL
+            || context.coordinator.lastMarkup != markup
+            || context.coordinator.lastIsSVG != isSVG
+        if changed {
+            context.coordinator.lastURL = fileURL
             context.coordinator.lastMarkup = markup
+            context.coordinator.lastIsSVG = isSVG
             load(into: webView)
         }
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(lastMarkup: markup)
+        Coordinator(lastURL: fileURL, lastMarkup: markup, lastIsSVG: isSVG)
     }
 
     private func load(into webView: WKWebView) {
+        if !isSVG, let fileURL {
+            // loadFileURL grants read access to the containing folder so relative CSS, JS, fonts, and images load properly.
+            let accessDir = baseURL ?? fileURL.deletingLastPathComponent()
+            webView.loadFileURL(fileURL, allowingReadAccessTo: accessDir)
+            return
+        }
         let html: String
         if isSVG {
             html = """
@@ -996,8 +1018,14 @@ private struct WebContentPreviewView: NSViewRepresentable {
     }
 
     final class Coordinator {
+        var lastURL: URL?
         var lastMarkup: String
-        init(lastMarkup: String) { self.lastMarkup = lastMarkup }
+        var lastIsSVG: Bool
+        init(lastURL: URL?, lastMarkup: String, lastIsSVG: Bool) {
+            self.lastURL = lastURL
+            self.lastMarkup = lastMarkup
+            self.lastIsSVG = lastIsSVG
+        }
     }
 }
 

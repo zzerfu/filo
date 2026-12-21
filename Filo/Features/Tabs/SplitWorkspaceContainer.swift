@@ -1,128 +1,340 @@
 import FiloCore
 import SwiftUI
 
+/// Animated 12-layout split container with stable pane identity, spring morphing between layouts,
+/// subtle draggable dividers, and crisp non-harsh active-pane differentiation.
 struct SplitWorkspaceContainer<PaneContent: View>: View {
     @ObservedObject var tabManager: TabManager
     let topOverlayInset: CGFloat
     @ViewBuilder let makePane: (BrowserTab, Int, Bool, CGFloat) -> PaneContent
 
+    // Optional per-layout ratio overrides (primary split & secondary split).
+    @State private var primaryRatios: [SplitLayout: CGFloat] = [:]
+    @State private var secondaryRatios: [SplitLayout: CGFloat] = [:]
+
     var body: some View {
+        let layout = tabManager.splitLayout
         let panes = tabManager.paneTabs
         let activeIdx = tabManager.activePaneIndex
+        let isSplit = (layout != .single)
+        let gap: CGFloat = isSplit ? 8 : 0
 
-        Group {
-            switch tabManager.splitLayout {
-            case .single:
-                if let p0 = panes.first {
-                    makePane(p0, 0, true, topOverlayInset)
-                }
+        GeometryReader { proxy in
+            let containerSize = proxy.size
+            let plan = computePlan(
+                layout: layout,
+                size: containerSize,
+                gap: gap,
+                topInset: topOverlayInset
+            )
 
-            case .twoHorizontal:
-                HSplitView {
-                    paneSlot(panes, index: 0, activeIdx: activeIdx, topInset: topOverlayInset)
-                    paneSlot(panes, index: 1, activeIdx: activeIdx, topInset: topOverlayInset)
-                }
+            ZStack(alignment: .topLeading) {
+                ForEach(Array(panes.enumerated()), id: \.element.id) { index, tab in
+                    if index < plan.frames.count {
+                        let rect = plan.frames[index]
+                        let isActive = !isSplit || (index == activeIdx)
+                        let inset = plan.topInsets[index]
 
-            case .twoVertical:
-                VSplitView {
-                    paneSlot(panes, index: 0, activeIdx: activeIdx, topInset: topOverlayInset)
-                    paneSlot(panes, index: 1, activeIdx: activeIdx, topInset: 4)
-                }
-
-            case .twoLeftWide:
-                HSplitView {
-                    paneSlot(panes, index: 0, activeIdx: activeIdx, topInset: topOverlayInset)
-                        .frame(minWidth: 150, idealWidth: 520)
-                    paneSlot(panes, index: 1, activeIdx: activeIdx, topInset: topOverlayInset)
-                        .frame(minWidth: 150, idealWidth: 260)
-                }
-
-            case .twoRightWide:
-                HSplitView {
-                    paneSlot(panes, index: 0, activeIdx: activeIdx, topInset: topOverlayInset)
-                        .frame(minWidth: 150, idealWidth: 260)
-                    paneSlot(panes, index: 1, activeIdx: activeIdx, topInset: topOverlayInset)
-                        .frame(minWidth: 150, idealWidth: 520)
-                }
-
-            case .threeColumns:
-                HSplitView {
-                    paneSlot(panes, index: 0, activeIdx: activeIdx, topInset: topOverlayInset)
-                    paneSlot(panes, index: 1, activeIdx: activeIdx, topInset: topOverlayInset)
-                    paneSlot(panes, index: 2, activeIdx: activeIdx, topInset: topOverlayInset)
-                }
-
-            case .threeRows:
-                VSplitView {
-                    paneSlot(panes, index: 0, activeIdx: activeIdx, topInset: topOverlayInset)
-                    paneSlot(panes, index: 1, activeIdx: activeIdx, topInset: 4)
-                    paneSlot(panes, index: 2, activeIdx: activeIdx, topInset: 4)
-                }
-
-            case .leftOneRightTwo:
-                HSplitView {
-                    paneSlot(panes, index: 0, activeIdx: activeIdx, topInset: topOverlayInset)
-                    VSplitView {
-                        paneSlot(panes, index: 1, activeIdx: activeIdx, topInset: topOverlayInset)
-                        paneSlot(panes, index: 2, activeIdx: activeIdx, topInset: 4)
+                        paneContainer(
+                            tab: tab,
+                            index: index,
+                            isSplit: isSplit,
+                            isActive: isActive,
+                            topInset: inset,
+                            size: rect.size
+                        )
+                        .position(x: rect.midX, y: rect.midY)
+                        .transition(.asymmetric(
+                            insertion: .scale(scale: 0.90).combined(with: .opacity),
+                            removal: .scale(scale: 0.88).combined(with: .opacity)
+                        ))
                     }
                 }
 
-            case .leftTwoRightOne:
-                HSplitView {
-                    VSplitView {
-                        paneSlot(panes, index: 0, activeIdx: activeIdx, topInset: topOverlayInset)
-                        paneSlot(panes, index: 1, activeIdx: activeIdx, topInset: 4)
-                    }
-                    paneSlot(panes, index: 2, activeIdx: activeIdx, topInset: topOverlayInset)
-                }
-
-            case .topOneBottomTwo:
-                VSplitView {
-                    paneSlot(panes, index: 0, activeIdx: activeIdx, topInset: topOverlayInset)
-                    HSplitView {
-                        paneSlot(panes, index: 1, activeIdx: activeIdx, topInset: 4)
-                        paneSlot(panes, index: 2, activeIdx: activeIdx, topInset: 4)
-                    }
-                }
-
-            case .topTwoBottomOne:
-                VSplitView {
-                    HSplitView {
-                        paneSlot(panes, index: 0, activeIdx: activeIdx, topInset: topOverlayInset)
-                        paneSlot(panes, index: 1, activeIdx: activeIdx, topInset: topOverlayInset)
-                    }
-                    paneSlot(panes, index: 2, activeIdx: activeIdx, topInset: 4)
-                }
-
-            case .gridFour:
-                VSplitView {
-                    HSplitView {
-                        paneSlot(panes, index: 0, activeIdx: activeIdx, topInset: topOverlayInset)
-                        paneSlot(panes, index: 1, activeIdx: activeIdx, topInset: topOverlayInset)
-                    }
-                    HSplitView {
-                        paneSlot(panes, index: 2, activeIdx: activeIdx, topInset: 4)
-                        paneSlot(panes, index: 3, activeIdx: activeIdx, topInset: 4)
+                if isSplit {
+                    ForEach(plan.dividers) { divider in
+                        SplitDragDivider(
+                            spec: divider,
+                            containerSize: containerSize,
+                            onDrag: { newRatio in
+                                let clamped = min(max(0.22, newRatio), 0.78)
+                                if divider.isSecondary {
+                                    secondaryRatios[layout] = clamped
+                                } else {
+                                    primaryRatios[layout] = clamped
+                                }
+                            }
+                        )
                     }
                 }
             }
+            .padding(.horizontal, isSplit ? 6 : 0)
+            .padding(.bottom, isSplit ? 6 : 0)
+            .frame(width: containerSize.width, height: containerSize.height, alignment: .topLeading)
+            .animation(DesignTokens.springBouncy, value: layout)
+            .animation(DesignTokens.springBouncy, value: activeIdx)
         }
     }
 
     @ViewBuilder
-    private func paneSlot(_ panes: [BrowserTab], index: Int, activeIdx: Int, topInset: CGFloat) -> some View {
-        if index < panes.count {
-            let tab = panes[index]
-            let isActive = (index == activeIdx)
-            makePane(tab, index, isActive, topInset)
-                .frame(minWidth: 140, minHeight: 130)
-                .clipped()
-                .simultaneousGesture(
-                    TapGesture().onEnded {
+    private func paneContainer(
+        tab: BrowserTab,
+        index: Int,
+        isSplit: Bool,
+        isActive: Bool,
+        topInset: CGFloat,
+        size: CGSize
+    ) -> some View {
+        let cornerRadius: CGFloat = isSplit ? 14 : 0
+        makePane(tab, index, isActive, topInset)
+            .frame(width: max(120, size.width), height: max(110, size.height))
+            .overlay {
+                if isSplit && !isActive {
+                    // Gently dim inactive panes so the active pane stands out cleanly without blue focus rings.
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(Color(nsColor: .windowBackgroundColor).opacity(0.24))
+                        .allowsHitTesting(false)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .overlay {
+                if isSplit {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(
+                            isActive ? Color.primary.opacity(0.20) : Color.primary.opacity(0.07),
+                            lineWidth: isActive ? 1.0 : 0.6
+                        )
+                        .allowsHitTesting(false)
+                }
+            }
+            .shadow(
+                color: (isSplit && isActive) ? Color.black.opacity(0.14) : Color.clear,
+                radius: isActive ? 10 : 0,
+                y: isActive ? 3 : 0
+            )
+            .scaleEffect((isSplit && !isActive) ? 0.992 : 1.0)
+            .simultaneousGesture(
+                TapGesture().onEnded {
+                    withAnimation(DesignTokens.springBouncy) {
                         tabManager.activatePane(index: index)
                     }
-                )
+                }
+            )
+    }
+
+    private struct LayoutPlan {
+        let frames: [CGRect]
+        let topInsets: [CGFloat]
+        let dividers: [SplitDividerSpec]
+    }
+
+    private func computePlan(
+        layout: SplitLayout,
+        size: CGSize,
+        gap: CGFloat,
+        topInset: CGFloat
+    ) -> LayoutPlan {
+        let padX: CGFloat = layout == .single ? 0 : 6
+        let padBottom: CGFloat = layout == .single ? 0 : 6
+        let fullW = max(120, size.width - padX * 2)
+        let fullH = max(110, size.height - padBottom)
+        let topAreaY = layout == .single ? 0 : topInset
+        let splitH = max(110, fullH - topAreaY)
+
+        let p = primaryRatios[layout] ?? defaultPrimaryRatio(for: layout)
+        let s = secondaryRatios[layout] ?? 0.5
+
+        func hSplit(_ rect: CGRect, ratio: CGFloat) -> (left: CGRect, right: CGRect, xMid: CGFloat) {
+            let leftW = (rect.width - gap) * ratio
+            let left = CGRect(x: rect.minX, y: rect.minY, width: leftW, height: rect.height)
+            let right = CGRect(x: rect.minX + leftW + gap, y: rect.minY, width: rect.width - leftW - gap, height: rect.height)
+            return (left, right, rect.minX + leftW + gap / 2)
+        }
+
+        func vSplit(_ rect: CGRect, ratio: CGFloat) -> (top: CGRect, bottom: CGRect, yMid: CGFloat) {
+            let topH = (rect.height - gap) * ratio
+            let top = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: topH)
+            let bottom = CGRect(x: rect.minX, y: rect.minY + topH + gap, width: rect.width, height: rect.height - topH - gap)
+            return (top, bottom, rect.minY + topH + gap / 2)
+        }
+
+        let work = CGRect(x: 0, y: topAreaY, width: fullW, height: splitH)
+
+        switch layout {
+        case .single:
+            return LayoutPlan(frames: [CGRect(origin: .zero, size: size)], topInsets: [topInset], dividers: [])
+
+        case .twoHorizontal, .twoLeftWide, .twoRightWide:
+            let (l, r, xm) = hSplit(work, ratio: p)
+            let div = SplitDividerSpec(id: "p", isHorizontalAxis: true, isSecondary: false, position: xm, spanStart: work.minY, spanLength: work.height, originRect: work)
+            return LayoutPlan(frames: [l, r], topInsets: [4, 4], dividers: [div])
+
+        case .twoVertical:
+            let (t, b, ym) = vSplit(work, ratio: p)
+            let div = SplitDividerSpec(id: "p", isHorizontalAxis: false, isSecondary: false, position: ym, spanStart: work.minX, spanLength: work.width, originRect: work)
+            return LayoutPlan(frames: [t, b], topInsets: [4, 4], dividers: [div])
+
+        case .threeColumns:
+            let w = (work.width - gap * 2) / 3
+            let f0 = CGRect(x: work.minX, y: work.minY, width: w, height: work.height)
+            let f1 = CGRect(x: work.minX + w + gap, y: work.minY, width: w, height: work.height)
+            let f2 = CGRect(x: work.minX + (w + gap) * 2, y: work.minY, width: w, height: work.height)
+            return LayoutPlan(frames: [f0, f1, f2], topInsets: [4, 4, 4], dividers: [])
+
+        case .threeRows:
+            let h = (work.height - gap * 2) / 3
+            let f0 = CGRect(x: work.minX, y: work.minY, width: work.width, height: h)
+            let f1 = CGRect(x: work.minX, y: work.minY + h + gap, width: work.width, height: h)
+            let f2 = CGRect(x: work.minX, y: work.minY + (h + gap) * 2, width: work.width, height: h)
+            return LayoutPlan(frames: [f0, f1, f2], topInsets: [4, 4, 4], dividers: [])
+
+        case .leftOneRightTwo:
+            let (l, r, xm) = hSplit(work, ratio: p)
+            let (rt, rb, ym) = vSplit(r, ratio: s)
+            return LayoutPlan(
+                frames: [l, rt, rb],
+                topInsets: [4, 4, 4],
+                dividers: [
+                    SplitDividerSpec(id: "p", isHorizontalAxis: true, isSecondary: false, position: xm, spanStart: work.minY, spanLength: work.height, originRect: work),
+                    SplitDividerSpec(id: "s", isHorizontalAxis: false, isSecondary: true, position: ym, spanStart: r.minX, spanLength: r.width, originRect: r)
+                ]
+            )
+
+        case .leftTwoRightOne:
+            let (l, r, xm) = hSplit(work, ratio: p)
+            let (lt, lb, ym) = vSplit(l, ratio: s)
+            return LayoutPlan(
+                frames: [lt, lb, r],
+                topInsets: [4, 4, 4],
+                dividers: [
+                    SplitDividerSpec(id: "p", isHorizontalAxis: true, isSecondary: false, position: xm, spanStart: work.minY, spanLength: work.height, originRect: work),
+                    SplitDividerSpec(id: "s", isHorizontalAxis: false, isSecondary: true, position: ym, spanStart: l.minX, spanLength: l.width, originRect: l)
+                ]
+            )
+
+        case .topOneBottomTwo:
+            let (t, b, ym) = vSplit(work, ratio: p)
+            let (bl, br, xm) = hSplit(b, ratio: s)
+            return LayoutPlan(
+                frames: [t, bl, br],
+                topInsets: [4, 4, 4],
+                dividers: [
+                    SplitDividerSpec(id: "p", isHorizontalAxis: false, isSecondary: false, position: ym, spanStart: work.minX, spanLength: work.width, originRect: work),
+                    SplitDividerSpec(id: "s", isHorizontalAxis: true, isSecondary: true, position: xm, spanStart: b.minY, spanLength: b.height, originRect: b)
+                ]
+            )
+
+        case .topTwoBottomOne:
+            let (t, b, ym) = vSplit(work, ratio: p)
+            let (tl, tr, xm) = hSplit(t, ratio: s)
+            return LayoutPlan(
+                frames: [tl, tr, b],
+                topInsets: [4, 4, 4],
+                dividers: [
+                    SplitDividerSpec(id: "p", isHorizontalAxis: false, isSecondary: false, position: ym, spanStart: work.minX, spanLength: work.width, originRect: work),
+                    SplitDividerSpec(id: "s", isHorizontalAxis: true, isSecondary: true, position: xm, spanStart: t.minY, spanLength: t.height, originRect: t)
+                ]
+            )
+
+        case .gridFour:
+            let (t, b, ym) = vSplit(work, ratio: p)
+            let (tl, tr, xm1) = hSplit(t, ratio: s)
+            let (bl, br, _) = hSplit(b, ratio: s)
+            return LayoutPlan(
+                frames: [tl, tr, bl, br],
+                topInsets: [4, 4, 4, 4],
+                dividers: [
+                    SplitDividerSpec(id: "p", isHorizontalAxis: false, isSecondary: false, position: ym, spanStart: work.minX, spanLength: work.width, originRect: work),
+                    SplitDividerSpec(id: "s", isHorizontalAxis: true, isSecondary: true, position: xm1, spanStart: work.minY, spanLength: work.height, originRect: work)
+                ]
+            )
+        }
+    }
+
+    private func defaultPrimaryRatio(for layout: SplitLayout) -> CGFloat {
+        switch layout {
+        case .twoLeftWide: return 0.65
+        case .twoRightWide: return 0.35
+        default: return 0.5
+        }
+    }
+}
+
+private struct SplitDividerSpec: Identifiable {
+    let id: String
+    let isHorizontalAxis: Bool // true = vertical bar dragged horizontally
+    let isSecondary: Bool
+    let position: CGFloat
+    let spanStart: CGFloat
+    let spanLength: CGFloat
+    let originRect: CGRect
+}
+
+private struct SplitDragDivider: View {
+    let spec: SplitDividerSpec
+    let containerSize: CGSize
+    let onDrag: (CGFloat) -> Void
+
+    @State private var isHovering = false
+    @State private var cursorPushed = false
+
+    var body: some View {
+        let hitThickness: CGFloat = 10
+        Group {
+            if spec.isHorizontalAxis {
+                Capsule()
+                    .fill(isHovering ? Color.accentColor.opacity(0.6) : Color.primary.opacity(0.0))
+                    .frame(width: isHovering ? 3 : 2, height: max(24, spec.spanLength * 0.45))
+                    .frame(width: hitThickness, height: spec.spanLength)
+                    .contentShape(Rectangle())
+                    .position(x: spec.position, y: spec.spanStart + spec.spanLength / 2)
+                    .onHover { hover in
+                        isHovering = hover
+                        updateCursor(hover: hover, cursor: .resizeLeftRight)
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 1)
+                            .onChanged { val in
+                                let ratio = (val.location.x - spec.originRect.minX) / max(1, spec.originRect.width)
+                                onDrag(ratio)
+                            }
+                    )
+            } else {
+                Capsule()
+                    .fill(isHovering ? Color.accentColor.opacity(0.6) : Color.primary.opacity(0.0))
+                    .frame(width: max(24, spec.spanLength * 0.45), height: isHovering ? 3 : 2)
+                    .frame(width: spec.spanLength, height: hitThickness)
+                    .contentShape(Rectangle())
+                    .position(x: spec.spanStart + spec.spanLength / 2, y: spec.position)
+                    .onHover { hover in
+                        isHovering = hover
+                        updateCursor(hover: hover, cursor: .resizeUpDown)
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 1)
+                            .onChanged { val in
+                                let ratio = (val.location.y - spec.originRect.minY) / max(1, spec.originRect.height)
+                                onDrag(ratio)
+                            }
+                    )
+            }
+        }
+        .onDisappear {
+            if cursorPushed {
+                cursorPushed = false
+                NSCursor.pop()
+            }
+        }
+        .animation(DesignTokens.springSnappy, value: isHovering)
+    }
+
+    private func updateCursor(hover: Bool, cursor: NSCursor) {
+        if hover && !cursorPushed {
+            cursorPushed = true
+            cursor.push()
+        } else if !hover && cursorPushed {
+            cursorPushed = false
+            NSCursor.pop()
         }
     }
 }
@@ -149,7 +361,9 @@ struct SplitLayoutPickerPopover: View {
                 ForEach(SplitLayout.allCases) { layout in
                     let active = (layout == selectedLayout)
                     Button {
-                        selectedLayout = layout
+                        withAnimation(DesignTokens.springBouncy) {
+                            selectedLayout = layout
+                        }
                         onSelect()
                     } label: {
                         VStack(spacing: 4) {
@@ -170,7 +384,7 @@ struct SplitLayoutPickerPopover: View {
                                 .strokeBorder(active ? Color.accentColor : Color.clear, lineWidth: 1)
                         )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(FiloJellyButtonStyle(scaleDown: 0.92))
                 }
             }
         }

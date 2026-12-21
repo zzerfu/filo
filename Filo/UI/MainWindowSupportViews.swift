@@ -50,7 +50,7 @@ struct ExpandingToolbarSearch: View {
         .padding(.horizontal, open ? 6 : 2)
         .frame(width: open ? 208 : 28, height: 26, alignment: .leading)
         .clipped()
-        .animation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.42), value: open)
+        .animation(DesignTokens.springBouncy, value: open)
         .help(open ? "搜索" : "搜索 (⌘F)")
     }
 }

@@ -48,6 +48,8 @@ struct BrowserPaneView: View {
                     ProgressView("正在加载…")
                         .controlSize(.small)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(DesignTokens.springSilk, value: paneViewMode)
+            .animation(DesignTokens.springBouncy, value: tab.displayedItems.isEmpty)
                         .background(DesignTokens.contentBackground)
                 } else if tab.displayedItems.isEmpty {
                     emptyStateView
@@ -56,6 +58,8 @@ struct BrowserPaneView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(DesignTokens.springSilk, value: paneViewMode)
+            .animation(DesignTokens.springBouncy, value: tab.displayedItems.isEmpty)
 
             // Soft top fade when scrolled beneath floating glass chrome
             VStack(spacing: 0) {
@@ -122,12 +126,13 @@ struct BrowserPaneView: View {
                                         }
                                     },
                                     onDismiss: {
-                                        withAnimation(.easeOut(duration: 0.16)) {
+                                        withAnimation(DesignTokens.springSnappy) {
                                             isEditingAddress = false
                                         }
                                     }
                                 )
                                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                                .transition(.scale(scale: 0.96, anchor: .leading).combined(with: .opacity))
                             } else if settings.showPathBar {
                                 PathBarView(
                                     location: tab.location,
@@ -135,12 +140,13 @@ struct BrowserPaneView: View {
                                         tab.navigate(to: target)
                                     },
                                     onBeginEditPath: {
-                                        withAnimation(.easeOut(duration: 0.18)) {
+                                        withAnimation(DesignTokens.springBouncy) {
                                             isEditingAddress = true
                                         }
                                     }
                                 )
                                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                                .transition(.opacity)
                             } else {
                                 Spacer(minLength: 0)
                             }
@@ -162,7 +168,7 @@ struct BrowserPaneView: View {
         }
         .onChange(of: addressBarToggleRequest?.nonce) { _, _ in
             if addressBarToggleRequest?.tabID == tab.id {
-                withAnimation(.easeOut(duration: 0.18)) {
+                withAnimation(DesignTokens.springBouncy) {
                     isEditingAddress.toggle()
                 }
             }
@@ -230,13 +236,18 @@ struct BrowserPaneView: View {
 
             if isActivePane {
                 Circle()
-                    .fill(Color.primary.opacity(0.45))
-                    .frame(width: 4.5, height: 4.5)
+                    .fill(Color.accentColor)
+                    .frame(width: 6, height: 6)
+                    .shadow(color: Color.accentColor.opacity(0.65), radius: 3)
+            } else {
+                Circle()
+                    .fill(Color.secondary.opacity(0.28))
+                    .frame(width: 5, height: 5)
             }
 
             Image(systemName: tab.location.systemImageName)
-                .font(.system(size: 10.5))
-                .foregroundStyle(isActivePane ? .primary : .secondary)
+                .font(.system(size: 10.5, weight: isActivePane ? .semibold : .regular))
+                .foregroundStyle(isActivePane ? Color.accentColor : .secondary)
 
             Text(tab.title)
                 .font(.system(size: 11, weight: isActivePane ? .semibold : .regular))
@@ -244,21 +255,35 @@ struct BrowserPaneView: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
 
+            if isActivePane {
+                Text("当前")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(Color.accentColor.opacity(0.16)))
+                    .transition(.scale(scale: 0.7).combined(with: .opacity))
+            }
+
             Spacer()
 
             Button {
-                tab.viewModeOverride = (paneViewMode == .list) ? .icon : .list
+                withAnimation(DesignTokens.springBouncy) {
+                    tab.viewModeOverride = (paneViewMode == .list) ? .icon : .list
+                }
             } label: {
                 Image(systemName: paneViewMode == .list ? "square.grid.2x2" : "list.bullet")
                     .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(isActivePane ? Color.primary.opacity(0.8) : Color.secondary)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(FiloJellyButtonStyle())
             .help("切换此窗格列表/图标视图")
         }
         .padding(.horizontal, 10)
-        .frame(height: 24)
-        .filoGlassCapsule(interactive: false)
+        .frame(height: 26)
+        .filoGlassCapsule(interactive: false, tint: isActivePane ? Color.accentColor.opacity(0.22) : nil)
+        .opacity(isActivePane ? 1.0 : 0.72)
+        .animation(DesignTokens.springBouncy, value: isActivePane)
     }
 
     private var searchScopeBanner: some View {

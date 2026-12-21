@@ -1,23 +1,45 @@
 import AppKit
 import Combine
+import CoreGraphics
 import FiloCore
 import SwiftUI
 import UniformTypeIdentifiers
 
 @MainActor
+private final class ShelfPresentationState: ObservableObject {
+    @Published var isExpanded = false
+    @Published var hasNotch = false
+    @Published var edge: FloatingEdge = .topNotch
+    @Published var notchWidth: CGFloat = 190
+    @Published var activeTab: ShelfTab = .transit
+}
+
+@MainActor
 final class FloatingShelfController: NSObject {
     static let shared = FloatingShelfController()
+
+    private enum OpenMode {
+        case manual
+        case hover
+    }
 
     private var panel: NSPanel?
     private var statusItem: NSStatusItem?
     private var globalMouseMonitor: Any?
+    private var localMouseMonitor: Any?
+    private var triggerPanels: [NSPanel] = []
     private var screenObserver: NSObjectProtocol?
-    private var cachedScreenFrames: [NSRect] = []
+    private var cachedScreens: [(frame: NSRect, hasNotch: Bool, anchorRect: NSRect)] = []
     private var lastMouseCheckTime: CFTimeInterval = 0
     private let mouseCheckInterval: CFTimeInterval = 0.05 // ~20 Hz throttle
     private var pendingEdgeCheckWorkItem: DispatchWorkItem?
     private var dwellWorkItem: DispatchWorkItem?
-    private var isPinned = false
+    private var collapseWorkItem: DispatchWorkItem?
+    private var openMode: OpenMode = .hover
+    private var isDraggingOverTrigger = false
+    private var isAirDropPresenting = false
+    private var activeScreenFrame: NSRect?
+    private let presentation = ShelfPresentationState()
     private var cancellables: Set<AnyCancellable> = []
 
     var onOpenMainWindow: (() -> Void)?
@@ -25,7 +47,7 @@ final class FloatingShelfController: NSObject {
     var onTriggerLightningSearch: (() -> Void)?
 
     func start(settings: AppSettings) {
-        refreshCachedScreenFrames()
+        refreshCachedScreensAndTriggers(enabled: settings.floatingShelfEnabled)
         if screenObserver == nil {
             screenObserver = NotificationCenter.default.addObserver(
                 forName: NSApplication.didChangeScreenParametersNotification,
@@ -33,7 +55,7 @@ final class FloatingShelfController: NSObject {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.refreshCachedScreenFrames()
+                    self?.refreshCachedScreensAndTriggers(enabled: AppSettings.shared.floatingShelfEnabled)
                 }
             }
         }
@@ -48,7 +70,17 @@ final class FloatingShelfController: NSObject {
 
         settings.$floatingShelfEnabled
             .dropFirst()
-            .sink { [weak self] enabled in self?.updateEdgeMonitor(enabled: enabled) }
+            .sink { [weak self] enabled in
+                self?.updateEdgeMonitor(enabled: enabled)
+                self?.refreshCachedScreensAndTriggers(enabled: enabled)
+            }
+            .store(in: &cancellables)
+
+        settings.$floatingEdge
+            .dropFirst()
+            .sink { [weak self] _ in
+                self?.refreshCachedScreensAndTriggers(enabled: AppSettings.shared.floatingShelfEnabled)
+            }
             .store(in: &cancellables)
     }
 
@@ -57,10 +89,17 @@ final class FloatingShelfController: NSObject {
         dwellWorkItem = nil
         pendingEdgeCheckWorkItem?.cancel()
         pendingEdgeCheckWorkItem = nil
+        collapseWorkItem?.cancel()
+        collapseWorkItem = nil
         if let monitor = globalMouseMonitor {
             NSEvent.removeMonitor(monitor)
             globalMouseMonitor = nil
         }
+        if let localMonitor = localMouseMonitor {
+            NSEvent.removeMonitor(localMonitor)
+            localMouseMonitor = nil
+        }
+        removeTriggerPanels()
         if let observer = screenObserver {
             NotificationCenter.default.removeObserver(observer)
             screenObserver = nil
@@ -72,79 +111,292 @@ final class FloatingShelfController: NSObject {
         panel?.orderOut(nil)
     }
 
-    private func refreshCachedScreenFrames() {
-        cachedScreenFrames = NSScreen.screens.map(\.frame)
+    /// Detects whether a screen has a physical MacBook notch and returns the top anchor rect.
+    /// For non-notch Macs or external monitors, returns the top-center strip.
+    static func topAnchorInfo(for screen: NSScreen) -> (hasNotch: Bool, anchorRect: NSRect) {
+        let full = screen.frame
+        if screen.safeAreaInsets.top > 0,
+           let left = screen.auxiliaryTopLeftArea,
+           let right = screen.auxiliaryTopRightArea {
+            let notchMinX = left.maxX
+            let notchMaxX = right.minX
+            if notchMaxX > notchMinX + 40 {
+                let height = max(24, screen.safeAreaInsets.top)
+                let rect = NSRect(
+                    x: notchMinX,
+                    y: full.maxY - height,
+                    width: notchMaxX - notchMinX,
+                    height: height
+                )
+                return (true, rect)
+            }
+        }
+        let width: CGFloat = 190
+        let height: CGFloat = 14
+        let rect = NSRect(
+            x: full.midX - width / 2,
+            y: full.maxY - height,
+            width: width,
+            height: height
+        )
+        return (false, rect)
+    }
+
+    /// Returns true when the macOS top menu bar is actually visible on `screen`.
+    /// In fullscreen apps where the menu bar is hidden, returns false; when the user
+    /// reveals the top menu bar in fullscreen, Window Server brings the Menubar window
+    /// back into view at the top edge and this returns true.
+    static func isMenuBarVisible(on screen: NSScreen) -> Bool {
+        guard let windowList = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]] else {
+            return true
+        }
+
+        let mainScreenHeight = NSScreen.screens.first?.frame.maxY ?? screen.frame.maxY
+        let screenTopCGY = mainScreenHeight - screen.frame.maxY
+        let screenMinCGX = screen.frame.minX
+        let screenMaxCGX = screen.frame.maxX
+        let menuBarLayer = Int(CGWindowLevelForKey(.mainMenuWindow))
+
+        for info in windowList {
+            guard let owner = info[kCGWindowOwnerName as String] as? String,
+                  owner == "Window Server",
+                  let layer = info[kCGWindowLayer as String] as? Int,
+                  layer == menuBarLayer,
+                  let boundsDict = info[kCGWindowBounds as String] as? [String: Any],
+                  let rect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary) else {
+                continue
+            }
+            let overlapsX = rect.maxX > screenMinCGX + 10 && rect.minX < screenMaxCGX - 10
+            let atTopEdge = abs(rect.minY - screenTopCGY) <= 8 && rect.height >= 16
+            if overlapsX && atTopEdge {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func screen(forFrame frame: NSRect) -> NSScreen? {
+        NSScreen.screens.first(where: { $0.frame == frame })
+    }
+
+    private func refreshCachedScreensAndTriggers(enabled: Bool) {
+        let screens = NSScreen.screens
+        cachedScreens = screens.map { screen in
+            let info = Self.topAnchorInfo(for: screen)
+            return (frame: screen.frame, hasNotch: info.hasNotch, anchorRect: info.anchorRect)
+        }
+        rebuildTriggerPanels(enabled: enabled && AppSettings.shared.floatingEdge == .topNotch)
+    }
+
+    private func removeTriggerPanels() {
+        for tp in triggerPanels {
+            tp.orderOut(nil)
+        }
+        triggerPanels.removeAll()
+    }
+
+    /// Installs invisible always-on-top `NSDraggingDestination` strips at the notch / top-center
+    /// of each screen so dragging files (from Filo OR Finder) immediately blooms open the shelf.
+    private func rebuildTriggerPanels(enabled: Bool) {
+        removeTriggerPanels()
+        guard enabled else { return }
+
+        for info in cachedScreens {
+            let stripHeight: CGFloat = info.hasNotch ? max(24, info.anchorRect.height + 6) : 8
+            let stripRect = NSRect(
+                x: info.anchorRect.minX - 24,
+                y: info.frame.maxY - stripHeight,
+                width: info.anchorRect.width + 48,
+                height: stripHeight
+            )
+            let tp = NSPanel(
+                contentRect: stripRect,
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
+            tp.isOpaque = false
+            tp.backgroundColor = .clear
+            tp.hasShadow = false
+            tp.ignoresMouseEvents = false
+            tp.level = .statusBar + 1
+            tp.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+
+            let dropView = NotchTriggerView(frame: NSRect(origin: .zero, size: stripRect.size))
+            let capturedFrame = info.frame
+            dropView.onDragEntered = { [weak self] in
+                guard let self else { return false }
+                if let scr = self.screen(forFrame: capturedFrame), !Self.isMenuBarVisible(on: scr) {
+                    return false
+                }
+                self.isDraggingOverTrigger = true
+                self.presentation.activeTab = .transit
+                self.show(mode: .hover, onScreenFrame: capturedFrame)
+                return true
+            }
+            dropView.onDragExited = { [weak self] in
+                self?.isDraggingOverTrigger = false
+            }
+            dropView.onPerformDrop = { [weak self] urls in
+                guard let self else { return }
+                self.isDraggingOverTrigger = false
+                guard !urls.isEmpty else { return }
+                if let scr = self.screen(forFrame: capturedFrame), !Self.isMenuBarVisible(on: scr) {
+                    return
+                }
+                FileTransitStore.shared.add(urls: urls)
+                self.presentation.activeTab = .transit
+                // Keep hover mode so leaving the shelf in other apps still auto-closes cleanly.
+                self.show(mode: .hover, onScreenFrame: capturedFrame)
+            }
+            tp.contentView = dropView
+            tp.orderFrontRegardless()
+            triggerPanels.append(tp)
+        }
     }
 
     func toggle(pinned: Bool = true) {
-        if let panel, panel.isVisible {
-            isPinned = false
-            panel.orderOut(nil)
+        if let panel, panel.isVisible, presentation.isExpanded {
+            hide()
         } else {
-            isPinned = pinned
-            show()
+            show(mode: pinned ? .manual : .hover, onScreenFrame: nil)
         }
     }
 
     func show() {
+        show(mode: openMode, onScreenFrame: nil)
+    }
+
+    private func show(mode: OpenMode, onScreenFrame preferredFrame: NSRect?) {
+        collapseWorkItem?.cancel()
+        collapseWorkItem = nil
+
+        let targetScreen: NSScreen?
+        if let preferredFrame {
+            targetScreen = screen(forFrame: preferredFrame)
+        } else {
+            let loc = NSEvent.mouseLocation
+            targetScreen = NSScreen.screens.first(where: { $0.frame.contains(loc) })
+                ?? NSApp.keyWindow?.screen
+                ?? NSScreen.main
+        }
+        guard let screen = targetScreen else { return }
+
+        // Do not appear over fullscreen apps unless the top menu bar is revealed.
+        if !Self.isMenuBarVisible(on: screen) {
+            return
+        }
+
+        // Preserve manual mode if user already opened via sidebar/toolbar while Filo is active.
+        if mode == .hover, presentation.isExpanded, openMode == .manual, NSApp.isActive {
+            // Leave as manual.
+        } else {
+            openMode = mode
+        }
+
         ensurePanel()
         guard let panel else { return }
-        positionPanel(panel, edge: AppSettings.shared.floatingEdge)
-        panel.orderFrontRegardless()
+
+        let edge = AppSettings.shared.floatingEdge
+        let anchorInfo = Self.topAnchorInfo(for: screen)
+        activeScreenFrame = screen.frame
+        presentation.hasNotch = anchorInfo.hasNotch
+        presentation.edge = edge
+        presentation.notchWidth = anchorInfo.anchorRect.width
+
+        positionPanel(panel, screen: screen, edge: edge, anchorInfo: anchorInfo)
+
+        if !panel.isVisible {
+            presentation.isExpanded = false
+            panel.orderFrontRegardless()
+            DispatchQueue.main.async {
+                withAnimation(DesignTokens.springBouncy) {
+                    self.presentation.isExpanded = true
+                }
+            }
+        } else if !presentation.isExpanded {
+            withAnimation(DesignTokens.springBouncy) {
+                presentation.isExpanded = true
+            }
+        }
     }
 
     func hide() {
-        isPinned = false
-        panel?.orderOut(nil)
+        openMode = .hover
+        isDraggingOverTrigger = false
+        dwellWorkItem?.cancel()
+        dwellWorkItem = nil
+        collapseWorkItem?.cancel()
+        guard let panel, panel.isVisible else {
+            presentation.isExpanded = false
+            return
+        }
+        withAnimation(.spring(duration: 0.24, bounce: 0.12)) {
+            presentation.isExpanded = false
+        }
+        let work = DispatchWorkItem { [weak self, weak panel] in
+            guard let self else { return }
+            self.collapseWorkItem = nil
+            if !self.presentation.isExpanded {
+                panel?.orderOut(nil)
+            }
+        }
+        collapseWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.24, execute: work)
     }
 
     private func ensurePanel() {
         guard panel == nil else { return }
         let p = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 340),
-            styleMask: [.nonactivatingPanel, .titled, .fullSizeContentView],
+            contentRect: NSRect(x: 0, y: 0, width: 428, height: 356),
+            styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
-        p.titleVisibility = .hidden
-        p.titlebarAppearsTransparent = true
         p.isFloatingPanel = true
-        p.level = .floating
+        p.level = .statusBar + 2
         p.hidesOnDeactivate = false
         p.backgroundColor = .clear
         p.isOpaque = false
         p.hasShadow = true
-        p.isMovableByWindowBackground = true
+        p.isMovableByWindowBackground = false
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 
         let root = FloatingShelfView(
+            presentation: presentation,
             transit: FileTransitStore.shared,
-            settings: AppSettings.shared,
-            scopeManager: SecurityScopeManager.shared,
             onDismiss: { [weak self] in self?.hide() },
-            onOpenInMain: { [weak self] loc in
-                NSApp.activate(ignoringOtherApps: true)
-                self?.onOpenLocationInMain?(loc)
+            onAirDropPresentingChanged: { [weak self] presenting in
+                self?.isAirDropPresenting = presenting
             }
         )
         p.contentView = NSHostingView(rootView: root)
         self.panel = p
     }
 
-    private func positionPanel(_ panel: NSPanel, edge: FloatingEdge) {
-        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else {
-            return
-        }
-        let frame = screen.visibleFrame
+    private func positionPanel(
+        _ panel: NSPanel,
+        screen: NSScreen,
+        edge: FloatingEdge,
+        anchorInfo: (hasNotch: Bool, anchorRect: NSRect)
+    ) {
+        let full = screen.frame
+        let visible = screen.visibleFrame
         let size = panel.frame.size
         let origin: NSPoint
         switch edge {
         case .topNotch:
-            origin = NSPoint(x: frame.midX - size.width / 2, y: frame.maxY - size.height - 6)
+            let topY: CGFloat = anchorInfo.hasNotch
+                ? (full.maxY - anchorInfo.anchorRect.height)
+                : (full.maxY - 6)
+            origin = NSPoint(x: anchorInfo.anchorRect.midX - size.width / 2, y: topY - size.height)
         case .left:
-            origin = NSPoint(x: frame.minX + 8, y: frame.midY - size.height / 2)
+            origin = NSPoint(x: visible.minX + 6, y: visible.midY - size.height / 2)
         case .right:
-            origin = NSPoint(x: frame.maxX - size.width - 8, y: frame.midY - size.height / 2)
+            origin = NSPoint(x: visible.maxX - size.width - 6, y: visible.midY - size.height / 2)
         }
         panel.setFrameOrigin(origin)
     }
@@ -189,73 +441,130 @@ final class FloatingShelfController: NSObject {
             NSEvent.removeMonitor(monitor)
             globalMouseMonitor = nil
         }
+        if let localMonitor = localMouseMonitor {
+            NSEvent.removeMonitor(localMonitor)
+            localMouseMonitor = nil
+        }
         dwellWorkItem?.cancel()
         dwellWorkItem = nil
         pendingEdgeCheckWorkItem?.cancel()
         pendingEdgeCheckWorkItem = nil
         guard enabled else { return }
 
-        refreshCachedScreenFrames()
-        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in
+        refreshCachedScreensAndTriggers(enabled: true)
+
+        let handler: (NSEvent) -> Void = { [weak self] event in
             guard let self else { return }
+            if event.type == .leftMouseUp {
+                self.isDraggingOverTrigger = false
+            }
+            let isDragging = (event.type == .leftMouseDragged)
             let now = CFAbsoluteTimeGetCurrent()
             let elapsed = now - self.lastMouseCheckTime
             if elapsed >= self.mouseCheckInterval {
                 self.pendingEdgeCheckWorkItem?.cancel()
                 self.pendingEdgeCheckWorkItem = nil
                 self.lastMouseCheckTime = now
-                self.checkEdgeHover()
+                self.checkEdgeHover(isDragging: isDragging)
             } else if self.pendingEdgeCheckWorkItem == nil {
-                // Schedule a trailing check so a fast swipe that stops on the screen edge isn't dropped.
                 let delay = self.mouseCheckInterval - elapsed
                 let work = DispatchWorkItem { [weak self] in
                     guard let self else { return }
                     self.pendingEdgeCheckWorkItem = nil
                     self.lastMouseCheckTime = CFAbsoluteTimeGetCurrent()
-                    self.checkEdgeHover()
+                    self.checkEdgeHover(isDragging: isDragging)
                 }
                 self.pendingEdgeCheckWorkItem = work
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
             }
         }
+
+        // Global monitor handles events in other apps (Finder, Desktop, browsers, etc.).
+        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.mouseMoved, .leftMouseDragged, .leftMouseUp],
+            handler: handler
+        )
+        // Local monitor handles mouse hover & drag while Filo itself is the active frontmost app.
+        localMouseMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.mouseMoved, .leftMouseDragged, .leftMouseUp]
+        ) { event in
+            handler(event)
+            return event
+        }
     }
 
-    private func checkEdgeHover() {
+    private func checkEdgeHover(isDragging: Bool) {
         guard AppSettings.shared.floatingShelfEnabled else { return }
         let loc = NSEvent.mouseLocation
-        let frames = cachedScreenFrames.isEmpty ? NSScreen.screens.map(\.frame) : cachedScreenFrames
-        guard let full = frames.first(where: { $0.contains(loc) }) ?? frames.first else { return }
+        let screens = cachedScreens.isEmpty
+            ? NSScreen.screens.map { s in
+                let info = Self.topAnchorInfo(for: s)
+                return (frame: s.frame, hasNotch: info.hasNotch, anchorRect: info.anchorRect)
+            }
+            : cachedScreens
+        guard let target = screens.first(where: { $0.frame.contains(loc) }) ?? screens.first else { return }
+        let full = target.frame
         let edge = AppSettings.shared.floatingEdge
 
         let inHotZone: Bool
         switch edge {
         case .topNotch:
-            let notchWidth: CGFloat = 260
-            inHotZone = loc.y >= full.maxY - 4 && abs(loc.x - full.midX) <= notchWidth / 2
+            let padX: CGFloat = isDragging ? 72 : 44
+            let depthY: CGFloat = target.hasNotch ? max(38, target.anchorRect.height + 14) : (isDragging ? 28 : 12)
+            inHotZone = loc.y >= full.maxY - depthY
+                && loc.x >= target.anchorRect.minX - padX
+                && loc.x <= target.anchorRect.maxX + padX
         case .left:
-            inHotZone = loc.x <= full.minX + 3 && loc.y > full.minY + 80 && loc.y < full.maxY - 80
+            let depthX: CGFloat = isDragging ? 22 : 5
+            inHotZone = loc.x <= full.minX + depthX && loc.y > full.minY + 80 && loc.y < full.maxY - 80
         case .right:
-            inHotZone = loc.x >= full.maxX - 3 && loc.y > full.minY + 80 && loc.y < full.maxY - 80
+            let depthX: CGFloat = isDragging ? 22 : 5
+            inHotZone = loc.x >= full.maxX - depthX && loc.y > full.minY + 80 && loc.y < full.maxY - 80
         }
 
         if inHotZone {
-            if panel?.isVisible != true && dwellWorkItem == nil {
+            guard let targetScreen = screen(forFrame: full), Self.isMenuBarVisible(on: targetScreen) else {
+                dwellWorkItem?.cancel()
+                dwellWorkItem = nil
+                return
+            }
+            if !presentation.isExpanded && dwellWorkItem == nil {
+                let delay: TimeInterval = isDragging ? 0.05 : 0.20
+                let targetFrame = full
                 let work = DispatchWorkItem { [weak self] in
-                    self?.dwellWorkItem = nil
-                    self?.isPinned = false
-                    self?.show()
+                    guard let self else { return }
+                    self.dwellWorkItem = nil
+                    if isDragging {
+                        self.presentation.activeTab = .transit
+                    }
+                    self.show(mode: .hover, onScreenFrame: targetFrame)
                 }
                 dwellWorkItem = work
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.28, execute: work)
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
             }
         } else {
             dwellWorkItem?.cancel()
             dwellWorkItem = nil
-            if let panel, panel.isVisible, !isPinned {
-                let expanded = panel.frame.insetBy(dx: -24, dy: -24)
-                if !expanded.contains(loc) {
-                    panel.orderOut(nil)
-                }
+
+            guard let panel, panel.isVisible, presentation.isExpanded else { return }
+            if isAirDropPresenting { return }
+
+            // In other apps, ALWAYS auto-close once the pointer leaves regardless of interaction.
+            // In Filo, only auto-close if opened via hover/drag; manual sidebar/toolbar open stays open
+            // until the user clicks the top bar handle (or toggles it again).
+            let shouldAutoClose = (openMode == .hover) || !NSApp.isActive
+            guard shouldAutoClose else { return }
+            if isDraggingOverTrigger || NSEvent.pressedMouseButtons != 0 { return }
+
+            let expanded = panel.frame.insetBy(dx: -28, dy: -24)
+            let triggerTopBonus = NSRect(
+                x: target.anchorRect.minX - 60,
+                y: full.maxY - 48,
+                width: target.anchorRect.width + 120,
+                height: 48
+            )
+            if !expanded.contains(loc) && !(activeScreenFrame == full && triggerTopBonus.contains(loc)) {
+                hide()
             }
         }
     }
@@ -264,8 +573,8 @@ final class FloatingShelfController: NSObject {
     @objc private func menuLightningSearch() { onTriggerLightningSearch?() }
     @objc private func menuPasteClipboard() {
         if FileTransitStore.shared.pasteClipboardAsFile() != nil {
-            isPinned = true
-            show()
+            presentation.activeTab = .transit
+            show(mode: NSApp.isActive ? .manual : .hover, onScreenFrame: nil)
         }
     }
     @objc private func menuOpenMain() {
@@ -274,32 +583,99 @@ final class FloatingShelfController: NSObject {
     }
 }
 
+/// Invisible notch / top-center drag target that immediately expands the floating shelf when files enter.
+private final class NotchTriggerView: NSView {
+    var onDragEntered: (() -> Bool)?
+    var onDragExited: (() -> Void)?
+    var onPerformDrop: (([URL]) -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        registerForDraggedTypes([.fileURL])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let allowed = onDragEntered?() ?? false
+        return allowed ? .copy : []
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        onDragExited?()
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let classes: [AnyClass] = [NSURL.self]
+        let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
+        let urls = (sender.draggingPasteboard.readObjects(forClasses: classes, options: options) as? [URL]) ?? []
+        onPerformDrop?(urls)
+        return !urls.isEmpty
+    }
+}
+
 private enum ShelfTab: String, CaseIterable, Identifiable {
     case transit = "暂存区"
     case downloads = "下载"
-    case favorites = "收藏"
-    case folders = "快捷目录"
+    case airDrop = "隔空投送"
 
     var id: String { rawValue }
 }
 
 private struct FloatingShelfView: View {
+    @ObservedObject var presentation: ShelfPresentationState
     @ObservedObject var transit: FileTransitStore
-    @ObservedObject var settings: AppSettings
-    @ObservedObject var scopeManager: SecurityScopeManager
     let onDismiss: () -> Void
-    let onOpenInMain: (BrowserLocation) -> Void
+    let onAirDropPresentingChanged: (Bool) -> Void
 
-    @State private var activeTab: ShelfTab = .transit
     @State private var downloadsItems: [FileItem] = []
+    @State private var selectedAirDropURLs: Set<URL> = []
     @State private var isDropTargeted = false
+    @State private var isHoveringHandle = false
+    @State private var isHoveringPaste = false
     @State private var toastText: String?
+
+    private var bloomAnchor: UnitPoint {
+        switch presentation.edge {
+        case .topNotch: return .top
+        case .left: return .leading
+        case .right: return .trailing
+        }
+    }
+
+    private var closedOffset: CGSize {
+        switch presentation.edge {
+        case .topNotch: return CGSize(width: 0, height: -18)
+        case .left: return CGSize(width: -24, height: 0)
+        case .right: return CGSize(width: 24, height: 0)
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
+            // Clickable top white handle bar to collapse/close the shelf (replaces the old small X button).
+            Button(action: onDismiss) {
+                Capsule()
+                    .fill(Color.white.opacity(isHoveringHandle ? 0.92 : (isDropTargeted ? 0.80 : 0.48)))
+                    .frame(width: isHoveringHandle ? (presentation.hasNotch ? 78 : 58) : (presentation.hasNotch ? 62 : 44), height: isHoveringHandle ? 5.5 : 4.5)
+                    .shadow(color: Color.black.opacity(0.22), radius: 2, y: 1)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 16)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("点击收起暂存区")
+            .onHover { hovering in
+                withAnimation(DesignTokens.springSnappy) {
+                    isHoveringHandle = hovering
+                }
+            }
+            .padding(.top, 2)
+
             // Header
             HStack(spacing: 8) {
-                Picker("", selection: $activeTab) {
+                Picker("", selection: $presentation.activeTab) {
                     ForEach(ShelfTab.allCases) { tab in
                         Text(tab.rawValue).tag(tab)
                     }
@@ -310,65 +686,100 @@ private struct FloatingShelfView: View {
 
                 Button {
                     if let created = transit.pasteClipboardAsFile() {
-                        activeTab = .transit
+                        withAnimation(DesignTokens.springBouncy) {
+                            presentation.activeTab = .transit
+                        }
                         showToast("已保存：\(created.lastPathComponent)")
                     } else {
                         showToast("剪贴板中无文字、图片或文件")
                     }
                 } label: {
                     Image(systemName: "doc.on.clipboard")
-                        .font(.system(size: 12))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(isHoveringPaste ? Color.accentColor : .primary)
+                        .frame(width: 24, height: 22)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(FiloJellyButtonStyle())
+                .onHover { hovering in
+                    withAnimation(DesignTokens.springSnappy) {
+                        isHoveringPaste = hovering
+                    }
+                }
+                .overlay(alignment: .topTrailing) {
+                    if isHoveringPaste {
+                        Text("把剪贴板粘贴为文件")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .fixedSize()
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .filoGlassCapsule(interactive: false)
+                            .shadow(color: .black.opacity(0.14), radius: 6, y: 2)
+                            .offset(y: 26)
+                            .allowsHitTesting(false)
+                            .transition(.scale(scale: 0.85, anchor: .topTrailing).combined(with: .opacity))
+                            .zIndex(50)
+                    }
+                }
                 .help("把剪贴板文字/图片粘贴成文件")
-
-                Button(action: onDismiss) {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
             }
             .padding(.horizontal, 12)
-            .padding(.top, 10)
+            .padding(.top, 2)
             .padding(.bottom, 8)
+            .zIndex(10)
 
             Divider().opacity(0.4)
 
             // Tab body
             Group {
-                switch activeTab {
+                switch presentation.activeTab {
                 case .transit:
                     transitView
                 case .downloads:
                     downloadsView
-                case .favorites:
-                    favoritesView
-                case .folders:
-                    authorizedFoldersView
+                case .airDrop:
+                    airDropView
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(DesignTokens.springBouncy, value: presentation.activeTab)
 
             if let toastText {
                 Text(toastText)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
                     .padding(.vertical, 5)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
         }
-        .frame(width: 420, height: 340)
-        .filoGlassRounded(cornerRadius: 18)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .onAppear { loadDownloads() }
-        .onChange(of: activeTab) { _, tab in
+        .frame(width: 420, height: 344)
+        .filoGlassRounded(cornerRadius: presentation.edge == .topNotch ? 22 : 18)
+        .clipShape(RoundedRectangle(cornerRadius: presentation.edge == .topNotch ? 22 : 18, style: .continuous))
+        .shadow(color: .black.opacity(0.22), radius: 18, y: 8)
+        .scaleEffect(
+            x: presentation.isExpanded ? 1.0 : (presentation.edge == .topNotch ? 0.36 : 0.18),
+            y: presentation.isExpanded ? 1.0 : (presentation.edge == .topNotch ? 0.14 : 0.36),
+            anchor: bloomAnchor
+        )
+        .offset(presentation.isExpanded ? .zero : closedOffset)
+        .opacity(presentation.isExpanded ? 1.0 : 0.0)
+        .padding(4)
+        .onAppear {
+            loadDownloads()
+            syncAirDropSelection()
+        }
+        .onChange(of: presentation.activeTab) { _, tab in
             if tab == .downloads { loadDownloads() }
+            if tab == .airDrop { syncAirDropSelection(autoSelectAllIfEmpty: true) }
+        }
+        .onChange(of: transit.items) { _, _ in
+            syncAirDropSelection()
         }
     }
 
     private var transitView: some View {
         VStack(spacing: 8) {
-            // Controls row: lock stacking + drag entire stack + clear
             HStack(spacing: 8) {
                 Toggle(isOn: $transit.isLocked) {
                     Label("锁定堆叠", systemImage: transit.isLocked ? "lock.fill" : "lock.open")
@@ -387,9 +798,13 @@ private struct FloatingShelfView: View {
                 Spacer()
 
                 if !transit.items.isEmpty {
-                    Button("清空") { transit.clear() }
-                        .controlSize(.mini)
-                        .buttonStyle(.borderless)
+                    Button("清空") {
+                        withAnimation(DesignTokens.springBouncy) {
+                            transit.clear()
+                        }
+                    }
+                    .controlSize(.mini)
+                    .buttonStyle(.borderless)
                 }
             }
             .padding(.horizontal, 12)
@@ -400,7 +815,11 @@ private struct FloatingShelfView: View {
                     Image(systemName: "tray.and.arrow.down")
                         .font(.system(size: 28, weight: .light))
                         .foregroundStyle(isDropTargeted ? Color.accentColor : .secondary)
-                    Text("将文件拖入此处暂存，或点右上角把剪贴板粘贴成文件")
+                        .scaleEffect(isDropTargeted ? 1.15 : 1.0)
+                        .animation(DesignTokens.springJelly, value: isDropTargeted)
+                    Text(presentation.hasNotch
+                         ? "将文件拖到刘海处自动展开，松开即可暂存"
+                         : "将文件拖到顶部中央自动展开，松开即可暂存")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -423,7 +842,9 @@ private struct FloatingShelfView: View {
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             loadFileURLs(from: providers) { urls in
                 Task { @MainActor in
-                    transit.add(urls: urls)
+                    withAnimation(DesignTokens.springBouncy) {
+                        transit.add(urls: urls)
+                    }
                 }
             }
             return true
@@ -450,64 +871,144 @@ private struct FloatingShelfView: View {
         }
     }
 
-    private var favoritesView: some View {
-        ScrollView {
-            VStack(spacing: 4) {
-                let paths = settings.favoritePaths.filter { FileManager.default.fileExists(atPath: $0) }
-                if paths.isEmpty {
-                    Text("暂无个人收藏，可把文件夹拖入左侧栏添加")
-                        .font(.caption)
+    private var airDropView: some View {
+        let items = transit.items
+        let selectedItems = items.filter { selectedAirDropURLs.contains($0) }
+        let allSelected = !items.isEmpty && selectedItems.count == items.count
+
+        return VStack(spacing: 8) {
+            if items.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "wave.3.up.circle")
+                        .font(.system(size: 32, weight: .light))
+                        .foregroundStyle(isDropTargeted ? Color.accentColor : .secondary)
+                    Text("暂存区为空，先拖入文件即可隔空投送")
+                        .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
-                        .padding(.top, 48)
-                } else {
-                    ForEach(paths, id: \.self) { path in
-                        let url = URL(fileURLWithPath: path)
-                        HStack(spacing: 8) {
-                            Image(systemName: "folder.fill").foregroundStyle(.blue)
-                            Text(FileManager.default.displayName(atPath: path)).font(.system(size: 12)).lineLimit(1)
-                            Spacer()
-                            Button("打开") { onOpenInMain(.directory(url)) }
-                                .controlSize(.mini)
-                                .filoGlassButton()
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(16)
+            } else {
+                HStack(spacing: 8) {
+                    Button(allSelected ? "取消全选" : "全选") {
+                        withAnimation(DesignTokens.springSnappy) {
+                            if allSelected {
+                                selectedAirDropURLs.removeAll()
+                            } else {
+                                selectedAirDropURLs = Set(items)
+                            }
                         }
+                    }
+                    .controlSize(.mini)
+                    .buttonStyle(.borderless)
+
+                    Spacer()
+
+                    Text("已选 \(selectedItems.count) / \(items.count) 项")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+
+                ScrollView {
+                    VStack(spacing: 4) {
+                        ForEach(items, id: \.self) { url in
+                            let checked = selectedAirDropURLs.contains(url)
+                            Button {
+                                withAnimation(DesignTokens.springSnappy) {
+                                    if checked {
+                                        selectedAirDropURLs.remove(url)
+                                    } else {
+                                        selectedAirDropURLs.insert(url)
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                                        .font(.system(size: 14))
+                                        .foregroundStyle(checked ? Color.accentColor : .secondary)
+
+                                    Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
+                                        .resizable()
+                                        .frame(width: 20, height: 20)
+
+                                    Text(url.lastPathComponent)
+                                        .font(.system(size: 12))
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(checked ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.05))
+                                )
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(FiloJellyButtonStyle(scaleDown: 0.97))
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                }
+
+                HStack {
+                    Spacer()
+                    Button {
+                        sendViaAirDrop(urls: selectedItems)
+                    } label: {
+                        Label(
+                            selectedItems.isEmpty ? "请选择文件" : "隔空投送（\(selectedItems.count) 项）",
+                            systemImage: "wave.3.up.circle.fill"
+                        )
+                        .font(.system(size: 12, weight: .semibold))
                         .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
+                        .padding(.vertical, 2)
+                    }
+                    .disabled(selectedItems.isEmpty)
+                    .filoGlassButton(prominent: true)
+                    Spacer()
+                }
+                .padding(.bottom, 10)
+            }
+        }
+        .background(isDropTargeted ? Color.accentColor.opacity(0.12) : Color.clear)
+        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+            loadFileURLs(from: providers) { urls in
+                Task { @MainActor in
+                    withAnimation(DesignTokens.springBouncy) {
+                        transit.add(urls: urls)
+                        selectedAirDropURLs.formUnion(urls)
                     }
                 }
             }
-            .padding(10)
+            return true
         }
     }
 
-    private var authorizedFoldersView: some View {
-        ScrollView {
-            VStack(spacing: 4) {
-                if scopeManager.authorizedFolders.isEmpty {
-                    Text("暂无已授权目录")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.top, 48)
-                } else {
-                    ForEach(scopeManager.authorizedFolders) { folder in
-                        if let url = scopeManager.url(for: folder) {
-                            HStack(spacing: 8) {
-                                Image(systemName: "folder.fill").foregroundStyle(.blue)
-                                VStack(alignment: .leading) {
-                                    Text(folder.displayName).font(.system(size: 12, weight: .medium)).lineLimit(1)
-                                    Text(folder.originalPath).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
-                                }
-                                Spacer()
-                                Button("打开") { onOpenInMain(.directory(url)) }
-                                    .controlSize(.mini)
-                                    .filoGlassButton()
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                        }
-                    }
-                }
-            }
-            .padding(10)
+    private func syncAirDropSelection(autoSelectAllIfEmpty: Bool = false) {
+        let valid = Set(transit.items)
+        selectedAirDropURLs = selectedAirDropURLs.intersection(valid)
+        if autoSelectAllIfEmpty && selectedAirDropURLs.isEmpty && !valid.isEmpty {
+            selectedAirDropURLs = valid
+        }
+    }
+
+    private func sendViaAirDrop(urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        onAirDropPresentingChanged(true)
+        if let service = NSSharingService(named: .sendViaAirDrop), service.canPerform(withItems: urls) {
+            service.perform(withItems: urls)
+            showToast("已发起隔空投送（\(urls.count) 项）")
+        } else {
+            showToast("当前设备暂不支持隔空投送所选文件")
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            onAirDropPresentingChanged(false)
         }
     }
 
@@ -529,7 +1030,7 @@ private struct FloatingShelfView: View {
             } label: {
                 Image(systemName: "eye").font(.system(size: 11))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(FiloJellyButtonStyle())
             .help("快速查看")
 
             Button {
@@ -538,16 +1039,18 @@ private struct FloatingShelfView: View {
             } label: {
                 Image(systemName: "doc.on.doc").font(.system(size: 11))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(FiloJellyButtonStyle())
             .help("拷贝文件")
 
             if showRemove {
                 Button {
-                    transit.remove(url: url)
+                    withAnimation(DesignTokens.springBouncy) {
+                        transit.remove(url: url)
+                    }
                 } label: {
                     Image(systemName: "xmark").font(.system(size: 10)).foregroundStyle(.secondary)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(FiloJellyButtonStyle())
                 .help("从暂存区移除")
             }
         }
@@ -573,9 +1076,13 @@ private struct FloatingShelfView: View {
     }
 
     private func showToast(_ msg: String) {
-        toastText = msg
+        withAnimation(DesignTokens.springSnappy) {
+            toastText = msg
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-            if toastText == msg { toastText = nil }
+            withAnimation(DesignTokens.springSilk) {
+                if toastText == msg { toastText = nil }
+            }
         }
     }
 }

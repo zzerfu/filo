@@ -12,6 +12,7 @@ struct TabBarView: View {
     @ObservedObject var settings: AppSettings
     let onDropFilesToTab: ([URL], URL, Bool) -> Void
 
+    @Namespace private var tabGlassNamespace
     @State private var draggingTabID: UUID?
     @State private var fileDropHoveredTabID: UUID?
     @State private var newGroupTargetTabID: UUID?
@@ -19,6 +20,7 @@ struct TabBarView: View {
     @State private var newGroupColor: FinderTag = .blue
     @State private var renamingGroupID: UUID?
     @State private var renameGroupText: String = ""
+    @State private var jellyPulseTabID: UUID?
 
     private var activeAvailableCapacity: Int64? {
         tabManager.activeTab.availableCapacityBytes
@@ -72,17 +74,24 @@ struct TabBarView: View {
                             .frame(height: DesignTokens.tabBarHeight - 6)
                             .contentShape(Rectangle())
                             .onTapGesture(count: 2) {
-                                _ = tabManager.openNewTab()
+                                withAnimation(DesignTokens.springBouncy) {
+                                    _ = tabManager.openNewTab()
+                                }
                             }
                     }
                     .padding(3)
+                    .animation(DesignTokens.springJelly, value: selectedID)
+                    .animation(DesignTokens.springBouncy, value: tabManager.tabs.map(\.id))
+                    .animation(DesignTokens.springBouncy, value: settings.tabGroups.map(\.isCollapsed))
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .frame(height: DesignTokens.tabBarHeight)
                 .filoGlassCapsule(interactive: false)
 
                 Button {
-                    _ = tabManager.openNewTab()
+                    withAnimation(DesignTokens.springBouncy) {
+                        _ = tabManager.openNewTab()
+                    }
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 12, weight: .semibold))
@@ -90,7 +99,7 @@ struct TabBarView: View {
                         .frame(width: DesignTokens.tabBarHeight, height: DesignTokens.tabBarHeight)
                         .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(FiloJellyButtonStyle(scaleDown: 0.86))
                 .filoGlassCapsule(interactive: true)
                 .help("新建标签页 (⌘T)")
 
@@ -132,7 +141,9 @@ struct TabBarView: View {
     @ViewBuilder
     private func groupChip(group: TabGroup, count: Int) -> some View {
         Button {
-            tabManager.toggleGroupCollapsed(id: group.id)
+            withAnimation(DesignTokens.springBouncy) {
+                tabManager.toggleGroupCollapsed(id: group.id)
+            }
         } label: {
             HStack(spacing: 4) {
                 Circle()
@@ -153,14 +164,9 @@ struct TabBarView: View {
             }
             .padding(.horizontal, 8)
             .frame(height: DesignTokens.tabBarHeight - 8)
-            .background(
-                Capsule().fill(group.color.color.opacity(0.14))
-            )
-            .overlay(
-                Capsule().strokeBorder(group.color.color.opacity(0.35), lineWidth: 0.7)
-            )
+            .filoGlassCapsule(interactive: true, tint: group.color.color)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(FiloJellyButtonStyle())
         .contextMenu {
             Button(group.isCollapsed ? "展开分组" : "折叠分组") {
                 tabManager.toggleGroupCollapsed(id: group.id)
@@ -199,13 +205,31 @@ struct TabBarView: View {
             canClose: tabManager.tabs.count > 1,
             isFileDropTargeted: fileDropHoveredTabID == tab.id,
             groupColor: groupColor,
+            jellyPulsing: jellyPulseTabID == tab.id,
+            namespace: tabGlassNamespace,
             onSelect: {
-                tabManager.selectTab(id: tab.id)
+                withAnimation(DesignTokens.springJelly) {
+                    tabManager.selectTab(id: tab.id)
+                    jellyPulseTabID = tab.id
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+                    withAnimation(DesignTokens.springJelly) {
+                        if jellyPulseTabID == tab.id {
+                            jellyPulseTabID = nil
+                        }
+                    }
+                }
             },
             onClose: {
-                tabManager.closeTab(id: tab.id)
+                withAnimation(DesignTokens.springBouncy) {
+                    tabManager.closeTab(id: tab.id)
+                }
             }
         )
+        .transition(.asymmetric(
+            insertion: .scale(scale: 0.78).combined(with: .opacity),
+            removal: .scale(scale: 0.72).combined(with: .opacity)
+        ))
         .onDrag {
             draggingTabID = tab.id
             return NSItemProvider(object: "filo-tab:\(tab.id.uuidString)" as NSString)
@@ -349,6 +373,8 @@ private struct TabItemView: View {
     let canClose: Bool
     let isFileDropTargeted: Bool
     let groupColor: FinderTag?
+    let jellyPulsing: Bool
+    let namespace: Namespace.ID
     let onSelect: () -> Void
     let onClose: () -> Void
 
@@ -388,17 +414,15 @@ private struct TabItemView: View {
             .frame(height: DesignTokens.tabBarHeight - 6)
             .background {
                 if isSelected {
-                    Capsule()
-                        .fill(isFileDropTargeted ? Color.accentColor.opacity(0.28) : Color(nsColor: .controlBackgroundColor).opacity(0.76))
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(
-                                    isFileDropTargeted
-                                        ? Color.accentColor.opacity(0.8)
-                                        : (groupColor?.color.opacity(0.55) ?? Color.white.opacity(0.45)),
-                                    lineWidth: groupColor != nil ? 1.0 : 0.7
-                                )
+                    // Native macOS 26 interactive Liquid Glass capsule morphs smoothly across tabs like jelly.
+                    Color.clear
+                        .filoGlassCapsule(
+                            interactive: true,
+                            tint: isFileDropTargeted ? .accentColor : (groupColor?.color ?? .accentColor.opacity(0.18))
                         )
+                        .matchedGeometryEffect(id: "filoActiveTabPill", in: namespace)
+                        .filoGlassID("filoActiveTabPill", in: namespace)
+                        .shadow(color: Color.black.opacity(0.10), radius: 5, y: 1.5)
                 } else if isFileDropTargeted {
                     Capsule()
                         .fill(Color.accentColor.opacity(0.22))
@@ -408,12 +432,18 @@ private struct TabItemView: View {
                         .fill(Color.primary.opacity(0.06))
                 }
             }
+            .scaleEffect(
+                x: jellyPulsing ? 1.07 : 1.0,
+                y: jellyPulsing ? 0.91 : 1.0
+            )
             .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(FiloJellyButtonStyle(scaleDown: 0.93))
         .help(tab.location.canonicalPath)
         .onHover { hovering in
-            isHovering = hovering
+            withAnimation(DesignTokens.springSnappy) {
+                isHovering = hovering
+            }
         }
     }
 

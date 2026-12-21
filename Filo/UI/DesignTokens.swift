@@ -22,6 +22,26 @@ enum DesignTokens {
     static let contentBackground = Color(nsColor: .controlBackgroundColor)
     static let secondaryText = Color(nsColor: .secondaryLabelColor)
     static let accent = Color.accentColor
+
+    // Unified native spring curves for Q-elastic, silky motion across the workspace.
+    static let springSilk = Animation.spring(duration: 0.36, bounce: 0.18)
+    static let springSnappy = Animation.spring(duration: 0.28, bounce: 0.26)
+    static let springBouncy = Animation.spring(duration: 0.42, bounce: 0.34)
+    static let springJelly = Animation.spring(duration: 0.46, bounce: 0.46)
+}
+
+/// Elastic squash-and-stretch button feedback inspired by macOS 26 Liquid Glass.
+struct FiloJellyButtonStyle: ButtonStyle {
+    var scaleDown: CGFloat = 0.92
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(
+                x: configuration.isPressed ? scaleDown + 0.03 : 1.0,
+                y: configuration.isPressed ? scaleDown - 0.02 : 1.0
+            )
+            .animation(DesignTokens.springJelly, value: configuration.isPressed)
+    }
 }
 
 struct FiloGlassContainer<Content: View>: View {

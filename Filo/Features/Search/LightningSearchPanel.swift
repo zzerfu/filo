@@ -8,17 +8,32 @@ final class LightningSearchPanelController: NSObject, NSWindowDelegate {
     static let shared = LightningSearchPanelController()
 
     private var panel: NSPanel?
+    private let bubbleState = BubbleTransitionState()
+    private var lastAnchor: NSPoint?
+    private var isClosing = false
     var onRevealInFilo: ((URL) -> Void)?
 
-    func toggle() {
-        if let panel, panel.isVisible {
-            panel.orderOut(nil)
+    func toggle(from anchor: NSPoint? = nil) {
+        if let panel, panel.isVisible, !isClosing {
+            dismiss()
             return
         }
-        show()
+        show(from: anchor)
     }
 
-    func show() {
+    func dismiss() {
+        guard let panel, panel.isVisible, !isClosing else { return }
+        isClosing = true
+        bubbleState.originUnitPoint = computeOriginUnitPoint(anchor: lastAnchor, panelFrame: panel.frame)
+        bubbleState.collapse { [weak self, weak panel] in
+            panel?.orderOut(nil)
+            self?.isClosing = false
+        }
+    }
+
+    func show(from anchor: NSPoint? = nil) {
+        isClosing = false
+        lastAnchor = anchor
         let index = LocalFileIndex.shared
         let roots = index.defaultIndexRoots(scopeManager: SecurityScopeManager.shared)
         if index.entries.isEmpty && !index.isIndexing {
@@ -42,38 +57,48 @@ final class LightningSearchPanelController: NSObject, NSWindowDelegate {
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             p.delegate = self
 
-            let content = LightningSearchView(
-                index: index,
-                onDismiss: { [weak p] in p?.orderOut(nil) },
-                onRevealInFilo: { [weak self, weak p] url in
-                    p?.orderOut(nil)
-                    NSApp.activate(ignoringOtherApps: true)
-                    self?.onRevealInFilo?(url)
-                }
-            )
+            let content = BubbleAnimatedContainer(state: bubbleState, cornerRadius: 18) { [weak self] in
+                LightningSearchView(
+                    index: index,
+                    onDismiss: { [weak self] in self?.dismiss() },
+                    onRevealInFilo: { [weak self] url in
+                        self?.dismiss()
+                        NSApp.activate(ignoringOtherApps: true)
+                        self?.onRevealInFilo?(url)
+                    }
+                )
+            }
             p.contentView = NSHostingView(rootView: content)
             self.panel = p
         }
 
         guard let panel else { return }
-        if let screen = NSScreen.main {
+        let targetScreen = anchor.flatMap { pt in
+            NSScreen.screens.first(where: { $0.frame.contains(pt) })
+        } ?? NSApp.keyWindow?.screen ?? NSScreen.main
+        if let screen = targetScreen {
             let frame = screen.visibleFrame
             let x = frame.midX - panel.frame.width / 2
             let y = frame.maxY - panel.frame.height - 110
             panel.setFrameOrigin(NSPoint(x: x, y: y))
         }
+        let originUnit = computeOriginUnitPoint(anchor: anchor, panelFrame: panel.frame)
         panel.makeKeyAndOrderFront(nil)
+        bubbleState.expand(from: originUnit)
         NotificationCenter.default.post(name: .filoLightningSearchFocus, object: nil)
+    }
+
+    private func computeOriginUnitPoint(anchor: NSPoint?, panelFrame: NSRect) -> UnitPoint {
+        guard let anchor else { return .top }
+        let clampedX = min(max(anchor.x, panelFrame.minX - 120), panelFrame.maxX)
+        let nx = (clampedX - panelFrame.minX) / max(1, panelFrame.width)
+        let ny = 1.0 - (anchor.y - panelFrame.minY) / max(1, panelFrame.height)
+        return UnitPoint(x: min(max(-0.2, nx), 1.0), y: min(max(0.05, ny), 0.95))
     }
 }
 
 private extension Notification.Name {
     static let filoLightningSearchFocus = Notification.Name("app.filo.lightningSearchFocus")
-}
-
-private final class KeyableBorderlessPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { true }
 }
 
 private struct LightningSearchView: View {
@@ -149,7 +174,9 @@ private struct LightningSearchView: View {
                     ForEach(LightningFileCategory.allCases) { cat in
                         let active = (cat == category)
                         Button {
-                            category = cat
+                            withAnimation(DesignTokens.springJelly) {
+                                category = cat
+                            }
                         } label: {
                             Text(cat.title)
                                 .font(.system(size: 11, weight: active ? .semibold : .regular))
@@ -160,7 +187,7 @@ private struct LightningSearchView: View {
                                 )
                                 .foregroundStyle(active ? Color.accentColor : .secondary)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(FiloJellyButtonStyle())
                     }
                     Spacer()
                 }

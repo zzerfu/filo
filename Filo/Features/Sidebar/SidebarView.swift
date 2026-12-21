@@ -97,9 +97,9 @@ struct SidebarView: View {
     let onRequestAuthorizeFolder: () -> Void
     let onDropFiles: ([URL], URL, Bool) -> Void
     let onTrashDroppedFiles: ([URL]) -> Void
-    let onOpenDesktopOrganizer: () -> Void
-    let onOpenNetworkConnect: () -> Void
-    let onOpenLightningSearch: () -> Void
+    let onOpenDesktopOrganizer: (NSPoint) -> Void
+    let onOpenNetworkConnect: (NSPoint) -> Void
+    let onOpenLightningSearch: (NSPoint) -> Void
     let onToggleFloatingShelf: () -> Void
     let onImportFinderFavorites: () -> Void
     let onFavoritesChanged: (String) -> Void
@@ -112,6 +112,11 @@ struct SidebarView: View {
 
     private var trashURL: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash").standardizedFileURL
+    }
+
+    private var iCloudDriveURL: URL? {
+        let url = BrowserLocation.iCloudDriveURL
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
     private var favoriteItems: [SidebarFavoriteItem] {
@@ -277,32 +282,35 @@ struct SidebarView: View {
             // Saved Workspaces Section
             Section {
                 if settings.workspaces.isEmpty {
-                    Button {
+                    sidebarActionButton(title: "保存当前布局为工作区…", systemImage: "rectangle.3.group", tint: .secondary) {
                         newWorkspaceName = ""
                         showingSaveWorkspaceSheet = true
-                    } label: {
-                        Label("保存当前布局为工作区…", systemImage: "rectangle.3.group")
-                            .foregroundStyle(.secondary)
                     }
-                    .buttonStyle(.plain)
                 } else {
                     ForEach(settings.workspaces) { ws in
                         Button {
-                            tabManager.applyWorkspace(ws)
+                            withAnimation(DesignTokens.springBouncy) {
+                                tabManager.applyWorkspace(ws)
+                            }
                         } label: {
                             HStack(spacing: 6) {
                                 Label(ws.name, systemImage: "rectangle.3.group")
                                     .lineLimit(1)
-                                Spacer()
+                                Spacer(minLength: 4)
                                 Text("\(ws.tabs.count)页·\(ws.splitLayout.paneCount)栏")
                                     .font(.system(size: 9.5))
                                     .foregroundStyle(.tertiary)
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 3)
+                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(FiloJellyButtonStyle(scaleDown: 0.96))
                         .contextMenu {
                             Button("切换到此工作区") {
-                                tabManager.applyWorkspace(ws)
+                                withAnimation(DesignTokens.springBouncy) {
+                                    tabManager.applyWorkspace(ws)
+                                }
                             }
                             Divider()
                             Button("删除工作区", role: .destructive) {
@@ -328,27 +336,23 @@ struct SidebarView: View {
                 }
             }
 
-            // Quick Tools Shortcuts
+            // Quick Tools Shortcuts (full-row hit targets + bubble window launch anchors)
             Section("工作台") {
-                Button(action: onOpenLightningSearch) {
-                    Label("闪电搜索", systemImage: "bolt.circle")
+                sidebarActionButton(title: "闪电搜索", systemImage: "bolt.circle") {
+                    onOpenLightningSearch(BubbleToolPanelController.sidebarAnchorPoint())
                 }
-                .buttonStyle(.plain)
 
-                Button(action: onOpenDesktopOrganizer) {
-                    Label("桌面收纳", systemImage: "square.grid.3x3.topleft.filled")
+                sidebarActionButton(title: "桌面收纳", systemImage: "square.grid.3x3.topleft.filled") {
+                    onOpenDesktopOrganizer(BubbleToolPanelController.sidebarAnchorPoint())
                 }
-                .buttonStyle(.plain)
 
-                Button(action: onToggleFloatingShelf) {
-                    Label("文件浮窗与暂存", systemImage: "tray.2")
+                sidebarActionButton(title: "文件浮窗与暂存", systemImage: "tray.2") {
+                    onToggleFloatingShelf()
                 }
-                .buttonStyle(.plain)
 
-                Button(action: onOpenNetworkConnect) {
-                    Label("连接网络位置", systemImage: "externaldrive.connected.to.line.below")
+                sidebarActionButton(title: "连接网络位置", systemImage: "externaldrive.connected.to.line.below") {
+                    onOpenNetworkConnect(BubbleToolPanelController.sidebarAnchorPoint())
                 }
-                .buttonStyle(.plain)
             }
 
             // Optional manually added shortcut folders (only shown when non-empty; Full Disk Access covers normal browsing)
@@ -375,6 +379,27 @@ struct SidebarView: View {
             }
 
             Section("位置") {
+                if let iCloudURL = iCloudDriveURL {
+                    Label("iCloud 云盘", systemImage: "icloud")
+                        .lineLimit(1)
+                        .tag(BrowserLocation.directory(iCloudURL))
+                        .modifier(DropTargetHighlight(isTargeted: hoveredDropTarget == iCloudURL.path))
+                        .onDrop(of: [.fileURL], isTargeted: dropTargetBinding(for: iCloudURL.path)) { providers in
+                            handleDrop(providers: providers, to: iCloudURL)
+                        }
+                        .contextMenu {
+                            Button("在新标签页中打开") {
+                                onOpenInNewTab(.directory(iCloudURL))
+                            }
+                            Button("在访达中显示") {
+                                FileOperations.revealInFinder([iCloudURL])
+                            }
+                            Button("拷贝路径") {
+                                FileClipboard.shared.copyText(iCloudURL.path)
+                            }
+                        }
+                }
+
                 ForEach(volumesObserver.volumes) { volume in
                     HStack(spacing: 6) {
                         Label(
@@ -485,6 +510,24 @@ struct SidebarView: View {
             .padding(18)
             .frame(width: 340)
         }
+    }
+
+    @ViewBuilder
+    private func sidebarActionButton(
+        title: String,
+        systemImage: String,
+        tint: Color = .primary,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .foregroundStyle(tint)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 3)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(FiloJellyButtonStyle(scaleDown: 0.96))
     }
 
     private func handleAddFavoriteDrop(providers: [NSItemProvider]) -> Bool {

@@ -43,13 +43,23 @@ public enum BrowserLocation: Hashable, Codable, Sendable {
         return trimmed
     }
 
+    public static let iCloudDriveURL: URL = {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs")
+            .standardizedFileURL
+    }()
+
     public var displayName: String {
         switch self {
         case .directory(let url):
-            if url.path == "/" {
+            let cleanPath = url.standardizedFileURL.path
+            if cleanPath == "/" {
                 return FileManager.default.displayName(atPath: "/")
             }
-            if url.standardizedFileURL.path == FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path {
+            if cleanPath == Self.iCloudDriveURL.path {
+                return "iCloud 云盘"
+            }
+            if cleanPath == FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path {
                 return url.lastPathComponent
             }
             return FileManager.default.displayName(atPath: url.path)

@@ -2,6 +2,32 @@ import AppKit
 import FiloCore
 import SwiftUI
 
+/// Plays native macOS Finder/system feedback sounds while respecting System Settings UI sound toggle.
+@MainActor
+private enum SystemSoundFeedback {
+    private static let copySoundURL = URL(fileURLWithPath: "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/system/Volume Mount.aif")
+    private static var cachedCopySound: NSSound?
+
+    static func playCopyComplete() {
+        // Respect macOS "Play user interface sound effects" setting.
+        if let enabled = UserDefaults.standard.object(forKey: "com.apple.sound.uiaudio.enabled") as? Int, enabled == 0 {
+            return
+        }
+        if cachedCopySound == nil {
+            if FileManager.default.fileExists(atPath: copySoundURL.path),
+               let sound = NSSound(contentsOf: copySoundURL, byReference: true) {
+                sound.volume = 0.72
+                cachedCopySound = sound
+            } else if let fallback = NSSound(named: NSSound.Name("Glass")) {
+                fallback.volume = 0.6
+                cachedCopySound = fallback
+            }
+        }
+        cachedCopySound?.stop()
+        cachedCopySound?.play()
+    }
+}
+
 struct FileOperationProgress: Identifiable {
     let id: UUID
     let title: String
@@ -550,6 +576,7 @@ final class FileOperationCoordinator: ObservableObject {
                 LocalFileIndex.shared.upsert(urls: copied)
                 self.tabManager.reloadTabs(affectedDirectories: [dest])
                 self.registerCreatedUndo(urls: copied, actionName: "复制")
+                SystemSoundFeedback.playCopyComplete()
                 self.showToast("已复制 \(copied.count) 项到「\(dest.lastPathComponent)」")
             },
             onFailure: { error in
@@ -691,6 +718,7 @@ final class FileOperationCoordinator: ObservableObject {
                 self.tabManager.reloadTabs(affectedDirectories: [destURL])
                 tab?.selectedItemIDs = Set(pasted.map { $0.standardizedFileURL.path })
                 self.registerCreatedUndo(urls: pasted, actionName: "粘贴")
+                SystemSoundFeedback.playCopyComplete()
                 self.showToast("已粘贴 \(pasted.count) 个项目")
             },
             onFailure: { error in
@@ -766,6 +794,7 @@ final class FileOperationCoordinator: ObservableObject {
                 self.tabManager.reloadTabs(affectedDirectories: parentDirs)
                 tab?.selectedItemIDs = Set(created.map { $0.standardizedFileURL.path })
                 self.registerCreatedUndo(urls: created, actionName: "复制副本")
+                SystemSoundFeedback.playCopyComplete()
                 self.showToast("已复制副本 \(created.count) 项")
             },
             onFailure: { error in
@@ -962,6 +991,7 @@ final class FileOperationCoordinator: ObservableObject {
                     LocalFileIndex.shared.upsert(urls: copied)
                     self.tabManager.reloadTabs(affectedDirectories: [destinationDirectory])
                     self.registerCreatedUndo(urls: copied, actionName: "拷贝")
+                    SystemSoundFeedback.playCopyComplete()
                     self.showToast("已拷贝 \(copied.count) 项到「\(destinationDirectory.lastPathComponent)」")
                 },
                 onFailure: { error in

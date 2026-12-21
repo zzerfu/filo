@@ -78,9 +78,15 @@ struct MainWindowView: View {
                 onRequestAuthorizeFolder: { fileOps.authorizeFolder(in: activeTab) },
                 onDropFiles: fileOps.handleDropFiles,
                 onTrashDroppedFiles: fileOps.handleTrashDroppedURLs,
-                onOpenDesktopOrganizer: { activeToolSheet = .desktopOrganizer },
-                onOpenNetworkConnect: { activeToolSheet = .networkConnect },
-                onOpenLightningSearch: { LightningSearchPanelController.shared.toggle() },
+                onOpenDesktopOrganizer: { anchor in
+                    presentDesktopOrganizerBubble(from: anchor)
+                },
+                onOpenNetworkConnect: { anchor in
+                    presentNetworkConnectBubble(from: anchor)
+                },
+                onOpenLightningSearch: { anchor in
+                    LightningSearchPanelController.shared.toggle(from: anchor)
+                },
                 onToggleFloatingShelf: { FloatingShelfController.shared.toggle(pinned: true) },
                 onImportFinderFavorites: importFinderFavorites,
                 onFavoritesChanged: { msg in fileOps.showToast(msg) }
@@ -127,6 +133,11 @@ struct MainWindowView: View {
                     max: DesignTokens.inspectorMaxWidth
                 )
             }
+            .animation(DesignTokens.springSilk, value: settings.showPreviewInspector)
+            .animation(DesignTokens.springBouncy, value: settings.showTabBar)
+            .animation(DesignTokens.springBouncy, value: tabManager.splitLayout)
+            .animation(DesignTokens.springBouncy, value: fileOps.activeOperations.count)
+            .animation(DesignTokens.springBouncy, value: fileOps.statusToast != nil)
             .overlay(alignment: .bottom) {
                 VStack(spacing: 8) {
                     if fileOps.activeOperations.count > 3 {
@@ -204,7 +215,7 @@ struct MainWindowView: View {
         }
         .onChange(of: activeTab.searchQuery) { _, newValue in
             if !newValue.isEmpty && !isSearchExpanded {
-                withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.42)) {
+                withAnimation(DesignTokens.springBouncy) {
                     isSearchExpanded = true
                 }
             }
@@ -402,7 +413,7 @@ struct MainWindowView: View {
                     openCustomFolderIconTool(items: activeTab.selectedItems)
                 }
                 Button("桌面收纳…", systemImage: "square.grid.3x3.topleft.filled") {
-                    activeToolSheet = .desktopOrganizer
+                    presentDesktopOrganizerBubble(from: nil)
                 }
                 Divider()
                 Button("文件浮窗与暂存区", systemImage: "tray.2") {
@@ -413,7 +424,7 @@ struct MainWindowView: View {
                 }
                 Divider()
                 Button("连接网络位置…", systemImage: "externaldrive.connected.to.line.below") {
-                    activeToolSheet = .networkConnect
+                    presentNetworkConnectBubble(from: nil)
                 }
                 Button("导入访达收藏", systemImage: "square.and.arrow.down") {
                     importFinderFavorites()
@@ -643,14 +654,45 @@ struct MainWindowView: View {
         case "compress": openCompressTool(items: activeTab.selectedItems)
         case "compare": openFolderCompareTool(items: activeTab.selectedItems)
         case "folderIcon": openCustomFolderIconTool(items: activeTab.selectedItems)
-        case "desktopOrganizer": activeToolSheet = .desktopOrganizer
+        case "desktopOrganizer": presentDesktopOrganizerBubble(from: nil)
         case "floatingShelf": FloatingShelfController.shared.toggle(pinned: true)
         case "pasteClipboard": pasteClipboardToFile()
-        case "networkConnect": activeToolSheet = .networkConnect
+        case "networkConnect": presentNetworkConnectBubble(from: nil)
         case "newFolder": fileOps.createNewFolder(in: activeTab)
         case "newFile": fileOps.createNewFile(in: activeTab, preferredName: "未命名文件.txt", contents: "")
         case "importFinder": importFinderFavorites()
         default: break
+        }
+    }
+
+    private func presentDesktopOrganizerBubble(from anchor: NSPoint?) {
+        BubbleToolPanelController.shared.present(
+            id: "desktopOrganizer",
+            size: NSSize(width: 820, height: 560),
+            anchorScreenPoint: anchor
+        ) { dismiss in
+            DesktopOrganizerSheet(
+                settings: settings,
+                onCompleted: { msg in
+                    tabManager.reloadAllTabs()
+                    fileOps.showToast(msg)
+                },
+                onClose: dismiss
+            )
+        }
+    }
+
+    private func presentNetworkConnectBubble(from anchor: NSPoint?) {
+        BubbleToolPanelController.shared.present(
+            id: "networkConnect",
+            size: NSSize(width: 520, height: 420),
+            anchorScreenPoint: anchor
+        ) { dismiss in
+            NetworkConnectSheet(
+                settings: settings,
+                onConnected: { msg in fileOps.showToast(msg) },
+                onClose: dismiss
+            )
         }
     }
 

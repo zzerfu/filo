@@ -22,6 +22,8 @@ struct FiloCoreTests {
         let rootZip = BrowserLocation.archive(archiveURL: zipURL, innerPath: "")
         #expect(rootZip.displayName == "demo.zip")
         #expect(rootZip.parent == .directory(URL(fileURLWithPath: "/tmp")))
+
+        #expect(BrowserLocation.directory(BrowserLocation.iCloudDriveURL).displayName == "iCloud 云盘")
     }
 
     @Test("FinderTag resolves Chinese and English macOS tag names")
