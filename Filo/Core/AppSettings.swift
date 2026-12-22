@@ -192,12 +192,18 @@ public final class AppSettings: ObservableObject {
         self.transitPaths = Self.load([String].self, key: prefix + "transitPaths", from: defaults) ?? []
         self.transitLocked = defaults.object(forKey: prefix + "transitLocked") as? Bool ?? false
 
-        let loadedOrder = Self.load([ContextMenuActionID].self, key: prefix + "contextMenuOrder", from: defaults) ?? ContextMenuActionID.defaultOrder
+        // Decode via raw strings so removed action IDs (e.g. legacy imageTools/pdfTools) don't wipe user ordering.
+        let loadedOrder: [ContextMenuActionID]
+        if let rawOrder = Self.load([String].self, key: prefix + "contextMenuOrder", from: defaults) {
+            loadedOrder = rawOrder.compactMap(ContextMenuActionID.init(rawValue:))
+        } else {
+            loadedOrder = ContextMenuActionID.defaultOrder
+        }
         // Ensure any newly introduced actions appear in the order list.
         let missing = ContextMenuActionID.defaultOrder.filter { !loadedOrder.contains($0) }
-        self.contextMenuOrder = loadedOrder + missing
-        let hiddenArr = Self.load([ContextMenuActionID].self, key: prefix + "hiddenContextMenuActions", from: defaults) ?? []
-        self.hiddenContextMenuActions = Set(hiddenArr)
+        self.contextMenuOrder = loadedOrder.isEmpty ? ContextMenuActionID.defaultOrder : (loadedOrder + missing)
+        let hiddenRaw = Self.load([String].self, key: prefix + "hiddenContextMenuActions", from: defaults) ?? []
+        self.hiddenContextMenuActions = Set(hiddenRaw.compactMap(ContextMenuActionID.init(rawValue:)))
         self.desktopCustomBins = Self.load([DesktopCustomBin].self, key: prefix + "desktopCustomBins", from: defaults) ?? []
         self.savedServers = Self.load([NetworkServerBookmark].self, key: prefix + "savedServers", from: defaults) ?? []
     }
@@ -228,6 +234,28 @@ public final class AppSettings: ObservableObject {
     public func removeFavorite(path: String) {
         let clean = URL(fileURLWithPath: path).standardizedFileURL.path
         favoritePaths.removeAll { $0 == clean }
+    }
+
+    /// Reorders `favoritePaths` according to a drag move performed on the visible subset of items.
+    public func moveFavorites(visiblePaths: [String], fromOffsets: IndexSet, toOffset: Int) {
+        guard !visiblePaths.isEmpty, !fromOffsets.isEmpty else { return }
+        var reordered = visiblePaths
+        let moving = fromOffsets.sorted().map { reordered[$0] }
+        for index in fromOffsets.sorted(by: >) {
+            reordered.remove(at: index)
+        }
+        let adjustedTarget = min(
+            max(0, toOffset - fromOffsets.filter { $0 < toOffset }.count),
+            reordered.count
+        )
+        reordered.insert(contentsOf: moving, at: adjustedTarget)
+
+        let visibleSet = Set(reordered)
+        var missingTail = favoritePaths.filter { !visibleSet.contains($0) }
+        if favoritePaths != reordered + missingTail {
+            favoritePaths = reordered + missingTail
+        }
+        missingTail.removeAll()
     }
 
     public func resetFavoritesToDefaults() {

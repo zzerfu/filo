@@ -132,8 +132,7 @@ private struct LightningSearchView: View {
                     .focused($isFocused)
                     .onSubmit {
                         if let hit = selectedHit {
-                            FileOperations.openItem(hit.entry.url)
-                            onDismiss()
+                            onRevealInFilo(hit.entry.url)
                         }
                     }
                     .onExitCommand { onDismiss() }
@@ -237,7 +236,7 @@ private struct LightningSearchView: View {
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Text("回车打开 · Esc 关闭")
+                Text("回车在 Filo 新标签打开 · Esc 关闭")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.tertiary)
             }
@@ -309,8 +308,7 @@ private struct LightningSearchView: View {
         .buttonStyle(.plain)
         .simultaneousGesture(
             TapGesture(count: 2).onEnded {
-                FileOperations.openItem(hit.entry.url)
-                onDismiss()
+                onRevealInFilo(hit.entry.url)
             }
         )
     }
@@ -339,14 +337,14 @@ private struct LightningSearchView: View {
                 VStack(spacing: 6) {
                     HStack(spacing: 6) {
                         Button("打开") {
-                            FileOperations.openItem(hit.entry.url)
-                            onDismiss()
+                            onRevealInFilo(hit.entry.url)
                         }
                         .controlSize(.small)
                         .filoGlassButton(prominent: true)
 
-                        Button("在 Filo 中打开") {
-                            onRevealInFilo(hit.entry.url)
+                        Button("在访达中打开") {
+                            FileOperations.revealInFinder([hit.entry.url])
+                            onDismiss()
                         }
                         .controlSize(.small)
                         .filoGlassButton()

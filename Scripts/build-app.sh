@@ -98,6 +98,28 @@ fi
 
 cp "${PLIST_PATH}" "${CONTENTS_DIR}/Info.plist"
 
+# Embed standalone 7-Zip (`7zz`) Mach-O helper when available so multi-format .7z/.wim/AES-256 ZIP work out of the box.
+SEVENZIP_BIN=""
+for candidate in \
+  "${FILO_7ZZ_PATH:-}" \
+  "/opt/homebrew/opt/sevenzip/libexec/7zz" \
+  "/usr/local/opt/sevenzip/libexec/7zz" \
+  "${HOME}/.homebrew/opt/sevenzip/libexec/7zz"; do
+  if [[ -n "${candidate}" ]] && [[ -x "${candidate}" ]] && file "${candidate}" | grep -q "Mach-O"; then
+    SEVENZIP_BIN="${candidate}"
+    break
+  fi
+done
+if [[ -n "${SEVENZIP_BIN}" ]]; then
+  HELPERS_DIR="${CONTENTS_DIR}/Helpers"
+  mkdir -p "${HELPERS_DIR}"
+  cp "${SEVENZIP_BIN}" "${HELPERS_DIR}/7zz"
+  chmod +x "${HELPERS_DIR}/7zz"
+  echo "==> Embedded 7-Zip helper: ${SEVENZIP_BIN}"
+else
+  echo "==> Warning: 7zz Mach-O not found; building without embedded 7-Zip (falls back to system zip/tar)"
+fi
+
 echo "==> Generating AppIcon.icns..."
 ICONSET_DIR="${OUT_DIR}/Filo.iconset"
 swift "${ROOT_DIR}/Scripts/generate-icon.swift" "${ICONSET_DIR}"
@@ -111,6 +133,9 @@ if [[ "${SIGN_IDENTITY}" != "-" ]] && ! security find-identity -v -p codesigning
 fi
 
 echo "==> Code signing Filo.app (identity='${SIGN_IDENTITY}', sandbox=${USE_SANDBOX})..."
+if [[ -f "${CONTENTS_DIR}/Helpers/7zz" ]]; then
+  codesign --force --sign "${SIGN_IDENTITY}" "${CONTENTS_DIR}/Helpers/7zz"
+fi
 if [[ "${USE_SANDBOX}" -eq 1 ]]; then
   codesign --force --deep --sign "${SIGN_IDENTITY}" --entitlements "${ROOT_DIR}/Filo/App/Filo.entitlements" "${APP_DIR}"
 else

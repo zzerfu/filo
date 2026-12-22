@@ -40,9 +40,6 @@ let package = Package(
                 .linkedFramework("AVFoundation"),
                 .linkedFramework("UniformTypeIdentifiers"),
                 .linkedFramework("WebKit"),
-                .linkedFramework("Vision"),
-                .linkedFramework("CoreImage"),
-                .linkedFramework("ImageIO"),
                 .linkedFramework("Carbon")
             ]
         ),

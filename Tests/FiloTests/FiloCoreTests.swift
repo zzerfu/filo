@@ -532,6 +532,171 @@ struct FiloCoreTests {
         // No leftover temp archives.
         let leftover = try FileManager.default.contentsOfDirectory(atPath: root.path).filter { $0.hasPrefix(".filo-tmp-") }
         #expect(leftover.isEmpty)
+
+        // Multi-format tar.gz via native tar
+        let tarGz = root.appendingPathComponent("archive.tar.gz")
+        try ArchiveCompressor.compress(
+            sources: [dashFile],
+            baseDirectory: root,
+            destination: tarGz,
+            format: .tarGz,
+            password: nil
+        )
+        #expect(FileManager.default.fileExists(atPath: tarGz.path))
+        #expect(ArchiveFormat.strippingArchiveExtension(from: "backup.tar.gz") == "backup")
+        #expect(ArchiveFormat.strippingArchiveExtension(from: "notes.7z") == "notes")
+
+        // 7-Zip multi-format & AES-256 encrypted header tests when 7zz is available
+        if let sevenZipURL = ArchiveCompressor.sevenZipExecutableURL() {
+            let enc7z = root.appendingPathComponent("secure.7z")
+            try ArchiveCompressor.compress(
+                sources: [dashFile],
+                baseDirectory: root,
+                destination: enc7z,
+                format: .sevenZ,
+                level: .normal,
+                password: testPassword,
+                encryptHeaders: true,
+                timeoutSeconds: 15
+            )
+            #expect(FileManager.default.fileExists(atPath: enc7z.path))
+
+            let tester = Process()
+            tester.executableURL = sevenZipURL
+            tester.arguments = ["t", "-y", enc7z.path]
+            let inPipe = Pipe()
+            let outPipe = Pipe()
+            tester.standardInput = inPipe
+            tester.standardOutput = outPipe
+            tester.standardError = outPipe
+            try tester.run()
+            inPipe.fileHandleForWriting.write(Data("\(testPassword)\n".utf8))
+            try? inPipe.fileHandleForWriting.close()
+            tester.waitUntilExit()
+            #expect(tester.terminationStatus == 0)
+
+            let aesZip = root.appendingPathComponent("aes.zip")
+            try ArchiveCompressor.compress(
+                sources: [dashFile],
+                baseDirectory: root,
+                destination: aesZip,
+                format: .zip,
+                level: .fast,
+                password: testPassword,
+                zipUseAES256: true,
+                timeoutSeconds: 15
+            )
+            #expect(FileManager.default.fileExists(atPath: aesZip.path))
+        }
+    }
+
+    @Test("AppSettings migrates legacy removed contextMenuActionIDs without losing ordering")
+    @MainActor
+    func appSettingsMigratesRemovedMenuActions() throws {
+        let suiteName = "app.filo.menu.migration.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            Issue.record("Failed to create isolated UserDefaults")
+            return
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let legacyOrder = ["trash", "imageTools", "pdfTools", "compressArchive", "open"]
+        let encodedOrder = try JSONEncoder().encode(legacyOrder)
+        defaults.set(encodedOrder, forKey: "filo.settings.contextMenuOrder")
+
+        let legacyHidden = ["imageTools", "quickLook"]
+        defaults.set(try JSONEncoder().encode(legacyHidden), forKey: "filo.settings.hiddenContextMenuActions")
+
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.contextMenuOrder.prefix(3) == [.trash, .compressArchive, .open])
+        #expect(settings.hiddenContextMenuActions.contains(.quickLook))
+    }
+
+    @Test("AppSettings reorders visible favorites while preserving non-existent tail entries")
+    @MainActor
+    func appSettingsMoveFavorites() throws {
+        let suiteName = "app.filo.fav.reorder.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            Issue.record("Failed to create isolated UserDefaults")
+            return
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settings = AppSettings(defaults: defaults)
+        settings.favoritePaths = ["/a", "/b", "/c", "/missing"]
+        settings.moveFavorites(visiblePaths: ["/a", "/b", "/c"], fromOffsets: IndexSet(integer: 2), toOffset: 0)
+        #expect(settings.favoritePaths == ["/c", "/a", "/b", "/missing"])
+
+        settings.moveFavorites(visiblePaths: ["/c", "/a", "/b"], fromOffsets: IndexSet(integer: 0), toOffset: 3)
+        #expect(settings.favoritePaths == ["/a", "/b", "/c", "/missing"])
+    }
+
+    @Test("ArchiveExtractor inspects root entries, wraps multi-item archives, and extracts tar.gz & encrypted 7z")
+    func archiveExtractorEndToEnd() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let f1 = root.appendingPathComponent("one.txt")
+        let f2 = root.appendingPathComponent("two.txt")
+        try "hello 1".write(to: f1, atomically: true, encoding: .utf8)
+        try "hello 2".write(to: f2, atomically: true, encoding: .utf8)
+
+        let singleDir = root.appendingPathComponent("bundle", isDirectory: true)
+        try FileManager.default.createDirectory(at: singleDir, withIntermediateDirectories: true)
+        try "inside".write(to: singleDir.appendingPathComponent("nested.txt"), atomically: true, encoding: .utf8)
+
+        // Single-file archive -> hasMultipleTopLevelItems == false
+        let singleZip = root.appendingPathComponent("single.zip")
+        try ArchiveCompressor.compress(sources: [f1], baseDirectory: root, destination: singleZip, format: .zip, password: nil)
+        let singleInspect = try ArchiveExtractor.inspectRoot(archiveURL: singleZip)
+        #expect(!singleInspect.isEncrypted)
+        #expect(!singleInspect.hasMultipleTopLevelItems)
+        #expect(singleInspect.topLevelNames == ["one.txt"])
+
+        // Multi-file archive -> hasMultipleTopLevelItems == true
+        let multiZip = root.appendingPathComponent("multi.zip")
+        try ArchiveCompressor.compress(sources: [f1, f2], baseDirectory: root, destination: multiZip, format: .zip, password: nil)
+        let multiInspect = try ArchiveExtractor.inspectRoot(archiveURL: multiZip)
+        #expect(multiInspect.hasMultipleTopLevelItems)
+        #expect(Set(multiInspect.topLevelNames) == Set(["one.txt", "two.txt"]))
+
+        let outMulti = root.appendingPathComponent("out-multi", isDirectory: true)
+        let wrappedDir = try ArchiveExtractor.extract(archiveURL: multiZip, to: outMulti, wrapInSubfolder: true)
+        #expect(wrappedDir.lastPathComponent == "multi")
+        #expect(FileManager.default.fileExists(atPath: wrappedDir.appendingPathComponent("one.txt").path))
+        #expect(FileManager.default.fileExists(atPath: wrappedDir.appendingPathComponent("two.txt").path))
+
+        // Single-folder tar.gz -> hasMultipleTopLevelItems == false and extracts cleanly
+        let tarGz = root.appendingPathComponent("single.tar.gz")
+        try ArchiveCompressor.compress(sources: [singleDir], baseDirectory: root, destination: tarGz, format: .tarGz, password: nil)
+        let tarInspect = try ArchiveExtractor.inspectRoot(archiveURL: tarGz)
+        #expect(!tarInspect.hasMultipleTopLevelItems)
+        #expect(tarInspect.topLevelNames == ["bundle"])
+        let outTar = root.appendingPathComponent("out-tar", isDirectory: true)
+        _ = try ArchiveExtractor.extract(archiveURL: tarGz, to: outTar, wrapInSubfolder: false)
+        #expect(FileManager.default.fileExists(atPath: outTar.appendingPathComponent("bundle/nested.txt").path))
+
+        // Encrypted header 7z detection + extraction when 7zz exists
+        if ArchiveCompressor.isSevenZipAvailable {
+            let enc7z = root.appendingPathComponent("secret.7z")
+            try ArchiveCompressor.compress(
+                sources: [f1, f2],
+                baseDirectory: root,
+                destination: enc7z,
+                format: .sevenZ,
+                password: "Test!7zPwd",
+                encryptHeaders: true
+            )
+            let encInspect = try ArchiveExtractor.inspectRoot(archiveURL: enc7z)
+            #expect(encInspect.isEncrypted)
+
+            let decInspect = try ArchiveExtractor.inspectRoot(archiveURL: enc7z, password: "Test!7zPwd")
+            #expect(decInspect.hasMultipleTopLevelItems)
+
+            let out7z = root.appendingPathComponent("out-7z", isDirectory: true)
+            let wrapped7z = try ArchiveExtractor.extract(archiveURL: enc7z, to: out7z, wrapInSubfolder: true, password: "Test!7zPwd")
+            #expect(FileManager.default.fileExists(atPath: wrapped7z.appendingPathComponent("one.txt").path))
+        }
     }
 
     @Test("SecurityScopeManager manages multi-URL access tokens idempotently")

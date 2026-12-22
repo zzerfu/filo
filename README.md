@@ -2,57 +2,65 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 ![platform](https://img.shields.io/badge/platform-macOS_14+-1E90FF)
+[![Release](https://img.shields.io/github/v/release/zzerfu/filo)](https://github.com/zzerfu/filo/releases)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](#贡献)
 
-> **A browser-style file workspace for Mac.**
-> 像浏览器一样管理文件，像工具箱一样处理文件。
+> **A pure, browser-style file browser for Mac.**
+> 像浏览器一样纯粹、流畅地管理文件。
 
-Filo 是一款 macOS 本地优先的开源文件管理工作台：把目录浏览、内容预览、整理归类和常用文件处理集中到一个原生界面，减少为了管理文件而零散安装的解压、图片、PDF、分屏、搜索类软件。
+Filo 是一款 macOS 本地优先的开源文件浏览器，深度适配 macOS 26 **Liquid Glass** 液态玻璃视觉语言：专注于高速目录浏览、自适应标签页与动画分屏、就地预览、本地闪电搜索、刘海暂存/隔空投送以及内置 **7-Zip** 多格式压缩解压——纯粹轻量，不堆砌无关的图片编辑或 PDF 编辑工具，无需注册账号。
 
-- 浏览器式标签页、彩色标签分组、工作区与 12 种分屏布局
-- 就地预览文件夹与 ZIP 压缩包内容，先看内容再决定是否打开
-- 内置图片 / PDF / 批量重命名 / 加密压缩 / 文件夹对比等常用工具
-- 后台异步文件 I/O（带实时进度、可取消与 ⌘Z / ⇧⌘Z 撤销重做）
-- 搜索与文件处理均在本机完成，无需注册账号
+- **浏览器式标签页**：Liquid Glass 果冻切换、宽度不足自动收拢为仅图标胶囊（当前标签常驻名称、悬停展开名称）、鼠标滚轮横向滚动与彩色标签分组
+- **动画分屏工作区**：12 种弹簧动画分屏布局，当前窗格清晰高亮、支持跨窗格拖拽复制/移动与工作区保存恢复
+- **丝滑原生交互**：列表/图标视图仿访达两侧留白与拉框多选、圆角分组选中高亮、复制完成系统音效、零黑条闪烁标签切换
+- **超级预览**：文件夹与 ZIP 就地树状展开（无需先解压），HTML 支持同目录 CSS/JS 完整渲染，空格 QuickLook 缩放预览
+- **内置 7-Zip 压缩解压**：`.7z` / `.zip`（AES-256）/ `.tar.gz` / `.tar.xz` / `.tar.bz2` / `.tar` / `.wim` 多格式压缩、右键「解压…」与智能「快速解压」
+- **刘海暂存与隔空投送**：鼠标悬停或拖拽到刘海/顶部中央展开（全屏应用仅在呼出顶部状态栏时显示），内置「暂存区 / 下载 / 隔空投送」三栏
+- **全本地与隐私安全**：索引、搜索、预览与文件操作均在本机完成，后台异步 I/O 支持实时进度、取消与 `⌘Z` / `⇧⌘Z` 撤销重做
 
 > 本项目为独立开源作品，灵感来自日常文件管理场景；不复制任何现有产品的素材、界面资源或商标。
 
 ## 功能概览
 
-### 浏览与导航
-- 列表 / 图标双视图、可编辑地址栏与面包屑路径栏、排序与隐藏文件切换
-- 多标签页、彩色标签分组（折叠/重命名/配色）、恢复最近关闭标签页、拖拽式个人收藏
-- 12 种分屏布局、跨窗格拖拽复制/移动、可保存与恢复的工作区
-- 后台文件操作进度条（支持取消）与 `⌘Z` / `⇧⌘Z` 撤销重做
-- 导入访达收藏，连接 SMB / AFP / NFS / WebDAV / FTP 网络位置
+### 浏览与标签页
+- **自适应标签栏**：空间充足时舒适展示标题（`106–204pt`）；超出宽度时优先缩窄非当前标签，最窄收拢为 `34×28pt` 仅图标胶囊；当前标签始终保留名称，鼠标悬停任意收拢标签即平滑展开名称与关闭按钮，且不影响左侧标签位置；溢出时支持普通鼠标滚轮上下滚动左右浏览、触控板横滑与自动滚入可视区域
+- **标签与分组**：Liquid Glass 果冻胶囊切换、彩色标签分组（折叠/重命名/配色）、双击空白处新建标签、拖拽排序、拖文件至标签页复制/移动、恢复最近关闭标签
+- **列表与图标视图**：仿访达两侧留白与鼠标左键拉框多选（支持侧边/底部空白拖选、自动滚动、`⇧` 连选、`⌘` 反选），列表采用圆角分组选中高亮与连续圆角框选框；图标网格内置 64 MB 有界缩略图缓存与复用取消
+- **侧边栏与导航**：可编辑路径栏与面包屑导航、排序与隐藏文件切换、**iCloud 云盘**、个人收藏（支持拖入文件夹添加、拖拽调整上下顺序、导入访达收藏）、连接 SMB / AFP / NFS / WebDAV / FTP 网络位置（左对齐卡片表单）
+
+### 分屏与工作区
+- **12 种弹簧动画分屏布局**：支持可拖拽分隔线、当前窗格高亮玻璃标题栏与「当前」徽章、非活动窗格轻度柔化
+- 跨窗格拖拽复制/移动，每个窗格保留独立历史记录与视图状态
+- 工作区可保存、命名、切换与恢复（包含标签页与分屏布局）
 
 ### 超级预览
-- 文件夹逐层展开，ZIP 压缩包不落地解压即可浏览与导出单个条目
-- 预览图片、PDF、Markdown、HTML、SVG、Office 文档、表格、代码与音视频等常见格式
-- 支持空格 QuickLook 缩放动画预览，预览态即可复制、重命名、移到废纸篓、分享
+- 文件夹逐层树状展开，ZIP 压缩包就地浏览与导出单个条目
+- 支持图片、PDF、Markdown、HTML（可调用同目录 CSS 与 JS）、SVG（保持无脚本渲染）、Office 文档、表格、代码与音视频等常见格式
+- 空格 QuickLook 缩放动画预览，预览态即可复制、重命名、移到废纸篓、分享
 
-### 内置工具
+### 压缩解压与内置工具
+- **压缩（集成 7-Zip / `7zz`）**：支持 `.7z`（AES-256 + 文件名加密）、`.zip`（AES-256 / 传统 ZipCrypto）、`.tar.gz`、`.tar.xz`、`.tar.bz2`、`.tar`、`.wim` 多格式与多档压缩等级；无 `7zz` 时自动回退系统 `zip` / `tar`
+- **解压与快速解压**：压缩包右键支持「解压…」（自选目录）与「快速解压」（检测根目录：单文件/单文件夹直接解压，多条目弹窗询问直接解压或建同名文件夹；加密包弹窗输密并支持错密重试）
+- **智能双击分流**：若压缩包默认打开方式为访达、Filo 或未指定，则在 Filo 内直接浏览；若已关联第三方解压应用则交由默认应用打开
 - **批量重命名**：组合多条规则（替换、正则、大小写、序号、扩展名），预览冲突后再应用
-- **图片工具**：裁切、旋转、格式转换、压缩、水印、Vision 去背景、清除 EXIF/位置数据、合并生成 PDF
-- **PDF 工具**：合并、拆分、压缩、旋转、提取页面、导出图片
-- **压缩包**：ZIP 浏览、单条目导出、普通压缩与 `forkpty` 控制终端加密压缩
 - **文件夹对比与同步**：双目录差异对比并按方案同步
 - **桌面收纳 & 自定义文件夹图标**：按类别收纳桌面、为文件夹定制颜色/符号/图片图标
 
 ### 效率与临时存取
-- **闪电搜索**：本地文件索引（支持增量更新 `upsert/move/remove`），支持 `ext:` / `size:` / `in:` / `tag:` / `content:` 表达式与全局快捷键呼出
-- **文件浮窗与暂存区**：屏幕边缘 / 刘海唤出，快速访问暂存区、下载、收藏与授权目录，支持整批堆叠拖拽
-- **剪贴板粘贴为文件**：直接将剪贴板文字或图片保存为文件
+- **闪电搜索**：本地增量索引 `LocalFileIndex`（`upsert/move/remove`），支持 `ext:` / `size:` / `in:` / `tag:` / `content:` 表达式；从侧边栏气泡动画弹出；回车/双击/主按钮默认在 Filo 新标签页打开，次按钮支持「在访达中打开」
+- **文件浮窗与暂存区**：在 Filo 内悬停或从任意应用拖拽到刘海 / 顶部中央即可展开（无外框透明阴影，全屏应用仅在呼出顶部状态栏时显示），包含「暂存区 / 下载 / 隔空投送」三栏；选中文件后隔空投送按钮呈蓝色高亮；支持整批堆叠拖拽、剪贴板粘贴为文件（带悬停说明）
+- **后台文件操作与音效**：复制/移动/副本/废纸篓均在后台异步执行，支持实时进度条、取消、复制完成 macOS 原生提示音及异步安全 `⌘Z` / `⇧⌘Z` 撤销重做（与文本编辑态隔离）
 
 ## 技术栈
 
 | 层 | 选型 | 说明 |
 | --- | --- | --- |
-| 界面 | SwiftUI + AppKit 混编 | 主界面与工具栏使用 SwiftUI（适配 macOS 26 Liquid Glass），列表/网格/拖拽/QuickLook 使用 AppKit |
-| 平台 | macOS 14+（SwiftPM） | 支持 App Sandbox 与安全作用域书签（`SecurityScopeManager`） |
+| 定位 | 纯粹的 macOS 文件浏览器 | 聚焦浏览、预览、搜索、标签/分屏、暂存与 7-Zip 压缩解压，不做图片/PDF 编辑器 |
+| 界面 | SwiftUI + AppKit + Liquid Glass | macOS 14+，适配 macOS 26 原生 `glassEffect`、`GlassEffectContainer` 与弹性弹簧动画 |
+| 压缩引擎 | 内置 `7zz`（7-Zip）+ 系统 `zip` / `tar` | `build-app.sh` 自动打包并独立签名至 `Contents/Helpers/7zz` |
 | 预览 | QuickLook / `QLThumbnailGenerator` / PDFKit / AVKit / WebKit | 图标网格带 64 MB 有界缩略图缓存与复用取消 |
 | 搜索 | 自建本地索引 `LocalFileIndex` | 全本地遍历与增量维护，支持文件名与文本/PDF 内容检索 |
-| 持久化 | `UserDefaults` + JSON | 个人收藏、标签页、工作区、窗口位置、设置与安全作用域书签 |
+| 持久化 | `UserDefaults` + JSON | 个人收藏顺序、标签页、分组、工作区、窗口位置、设置与安全作用域书签 |
 
 ## 项目结构
 
@@ -61,21 +69,21 @@ Filo/
 ├── Package.swift
 ├── Filo/
 │   ├── App/                   # 应用入口、菜单命令 (AppCommands)、撤销控制器 (FileUndoController)
-│   ├── Core/                  # FiloCore 库：文件操作、安全作用域、ZIP 读取、闪电搜索、对比/重命名引擎
+│   ├── Core/                  # FiloCore 库：文件操作、安全作用域、ZIP 读取、7-Zip 压缩/解压、闪电搜索、对比/重命名引擎
 │   ├── Features/
-│   │   ├── Browser/           # 列表/图标视图、右键菜单、路径栏、地址栏、简介面板
-│   │   ├── Operations/        # 后台文件操作协调器 (FileOperationCoordinator)
-│   │   ├── Tabs/              # 标签页模型、TabManager、12 种分屏容器
-│   │   ├── Preview/           # 超级预览检查器、QuickLook、压缩包临时缓存 (SHA256)
-│   │   ├── Search/            # 闪电搜索面板与全局热键
-│   │   ├── Tools/             # 批量重命名、图片/PDF 工具、压缩、对比同步、桌面收纳、网络位置
-│   │   ├── Floating/          # 边缘文件浮窗与暂存区
-│   │   ├── Sidebar/           # 侧边栏收藏、授权目录、外接卷与标签
+│   │   ├── Browser/           # 列表(圆角分组选中/拉框多选)/图标视图、右键菜单、路径栏、地址栏、简介面板
+│   │   ├── Operations/        # 后台文件操作协调器 (FileOperationCoordinator) 与系统音效反馈
+│   │   ├── Tabs/              # 标签页模型、TabManager、自适应标签栏、12 种动画分屏容器
+│   │   ├── Preview/           # 超级预览检查器、QuickLook、HTML 本地资源预览、压缩包缓存
+│   │   ├── Search/            # 闪电搜索气泡面板与全局热键
+│   │   ├── Tools/             # 7-Zip 压缩、批量重命名、对比同步、桌面收纳、网络位置
+│   │   ├── Floating/          # 刘海/顶部中央文件浮窗、暂存区与隔空投送
+│   │   ├── Sidebar/           # 侧边栏收藏(可拖拽排序)、iCloud、外接卷与标签
 │   │   └── Settings/          # 设置界面
-│   ├── UI/                    # 设计系统、MainWindowView 与窗口辅助视图
+│   ├── UI/                    # 设计系统 (Liquid Glass/弹簧曲线)、气泡面板 (BubblePanel)、MainWindowView
 │   └── Resources/             # Info.plist
 ├── Scripts/
-│   ├── build-app.sh           # 构建并签名 build/Filo.app（支持 --release / --sandbox / --no-bump / --test）
+│   ├── build-app.sh           # 构建、嵌入 7zz 并签名 build/Filo.app（支持 --release / --sandbox / --no-bump / --test）
 │   ├── test.sh                # 运行单元测试
 │   └── generate-icon.swift    # 生成 AppIcon.icns
 ├── Tests/FiloTests/           # FiloCore 单元测试
@@ -105,13 +113,21 @@ Filo/
 ./Scripts/test.sh
 ```
 
-> 若仅安装了 CommandLineTools（无完整 Xcode）且系统 SDK 为 macOS 27.x，`Scripts/build-app.sh` 与 `Scripts/test.sh` 会自动探测并切换到已安装的 `MacOSX26.*.sdk` 与 `TestingMacros` 插件目录。
+> 若仅安装了 CommandLineTools（无完整 Xcode）且系统 SDK 为 macOS 27.x，`Scripts/build-app.sh` 与 `Scripts/test.sh` 会自动探测并切换到已安装的 `MacOSX26.*.sdk` 与 `TestingMacros` 插件目录；打包脚本也会自动查找 Homebrew 安装的 `sevenzip`（`7zz`）并签名嵌入到 `Contents/Helpers/7zz`。
+
+## 安装提示
+
+- 当前发布的二进制为**本地签名（未经 Apple Developer ID 公证）**。首次打开若被 Gatekeeper 拦截，可右键点击 `Filo.app` 选择「打开」，或在终端执行：
+  ```bash
+  xattr -cr /Applications/Filo.app
+  ```
+- 默认非沙盒构建。如需流畅访问受保护目录，请在 **系统设置 → 隐私与安全性 → 完全磁盘访问权限** 中勾选一次 `Filo.app`。
 
 ## 隐私与权限
 
 - 所有文件索引、预览与处理均在本机完成，不上传文件、不要求账号；
 - 默认非沙盒构建配合完全磁盘访问权限引导；也支持 `--sandbox` App Sandbox 模式，通过 `SecurityScopeManager` 管理用户明确授权的文件夹书签；
-- 加密压缩通过 `forkpty` 控制终端向系统 `/usr/bin/zip -e` 按提示交互传递密码，不会在进程命令行参数中暴露明文密码，失败时会脱敏并保留原目标文件。
+- 加密压缩与解压均通过交互方式传递密码（7-Zip 使用标准输入管道，系统 `zip -e` 使用 `forkpty` 控制终端），绝不会在进程命令行参数中暴露明文密码，失败时会脱敏并保留原目标文件。
 
 ## 贡献
 

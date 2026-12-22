@@ -247,9 +247,7 @@ struct AppCommands: Commands {
 
             Button("批量重命名…") { postTool("batchRename") }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
-            Button("图片工具箱…") { postTool("imageTools") }
-            Button("PDF 工具箱…") { postTool("pdfTools") }
-            Button("压缩 / 加密压缩…") { postTool("compress") }
+            Button("压缩…") { postTool("compress") }
 
             Divider()
 

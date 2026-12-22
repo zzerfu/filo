@@ -20,17 +20,21 @@ struct FileTableView: NSViewRepresentable {
         Coordinator(parent: self)
     }
 
+    static let sideMargin: CGFloat = 16
+
     func makeNSView(context: Context) -> NSScrollView {
-        let scrollView = NSScrollView()
+        let scrollView = FiloTableScrollView()
         scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.scrollerStyle = .overlay
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
         scrollView.focusRingType = .none
         scrollView.drawsBackground = true
         scrollView.backgroundColor = .controlBackgroundColor
         scrollView.automaticallyAdjustsContentInsets = false
-        scrollView.contentInsets = NSEdgeInsets(top: topInset, left: 0, bottom: bottomInset, right: 0)
+        let side = Self.sideMargin
+        scrollView.contentInsets = NSEdgeInsets(top: topInset, left: side, bottom: bottomInset, right: side)
         scrollView.scrollerInsets = NSEdgeInsets(top: topInset, left: 0, bottom: bottomInset, right: 0)
 
         let tableView = FiloNSTableView()
@@ -94,7 +98,7 @@ struct FileTableView: NSViewRepresentable {
         tableView.doubleAction = #selector(Coordinator.handleDoubleClick(_:))
 
         scrollView.documentView = tableView
-        scrollView.contentView.scroll(to: NSPoint(x: 0, y: -topInset))
+        scrollView.contentView.scroll(to: NSPoint(x: -side, y: -topInset))
         scrollView.reflectScrolledClipView(scrollView.contentView)
         context.coordinator.tableView = tableView
         context.coordinator.applySortIndicator(field: sortField, order: sortOrder)
@@ -106,13 +110,18 @@ struct FileTableView: NSViewRepresentable {
         coordinator.parent = self
         guard let tableView = coordinator.tableView else { return }
 
-        let targetInsets = NSEdgeInsets(top: topInset, left: 0, bottom: bottomInset, right: 0)
-        if scrollView.contentInsets.top != targetInsets.top || scrollView.contentInsets.bottom != targetInsets.bottom {
+        let side = Self.sideMargin
+        let targetInsets = NSEdgeInsets(top: topInset, left: side, bottom: bottomInset, right: side)
+        let targetScrollerInsets = NSEdgeInsets(top: topInset, left: 0, bottom: bottomInset, right: 0)
+        if scrollView.contentInsets.top != targetInsets.top
+            || scrollView.contentInsets.bottom != targetInsets.bottom
+            || scrollView.contentInsets.left != targetInsets.left
+            || scrollView.contentInsets.right != targetInsets.right {
             let wasAtTop = scrollView.contentView.bounds.origin.y <= -scrollView.contentInsets.top + 2
             scrollView.contentInsets = targetInsets
-            scrollView.scrollerInsets = targetInsets
+            scrollView.scrollerInsets = targetScrollerInsets
             if wasAtTop {
-                scrollView.contentView.scroll(to: NSPoint(x: 0, y: -topInset))
+                scrollView.contentView.scroll(to: NSPoint(x: -side, y: -topInset))
                 scrollView.reflectScrolledClipView(scrollView.contentView)
             }
         }
@@ -193,6 +202,16 @@ struct FileTableView: NSViewRepresentable {
 
         func numberOfRows(in tableView: NSTableView) -> Int {
             items.count
+        }
+
+        func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+            let identifier = NSUserInterfaceItemIdentifier("FiloTableRowView")
+            if let existing = tableView.makeView(withIdentifier: identifier, owner: self) as? FiloTableRowView {
+                return existing
+            }
+            let rowView = FiloTableRowView()
+            rowView.identifier = identifier
+            return rowView
         }
 
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -520,7 +539,72 @@ struct FileTableView: NSViewRepresentable {
     }
 }
 
+final class FiloTableScrollView: NSScrollView {
+    private var marqueeView: NSView?
+
+    override func mouseDown(with event: NSEvent) {
+        guard let tableView = documentView as? FiloNSTableView else {
+            super.mouseDown(with: event)
+            return
+        }
+        let ptInScroll = convert(event.locationInWindow, from: nil)
+        if let vScroller = verticalScroller, !vScroller.isHidden, vScroller.frame.contains(ptInScroll) {
+            super.mouseDown(with: event)
+            return
+        }
+        if let header = tableView.headerView {
+            let headerRect = header.convert(header.bounds, to: self)
+            if headerRect.contains(ptInScroll) {
+                super.mouseDown(with: event)
+                return
+            }
+        }
+        let ptInTable = tableView.convert(event.locationInWindow, from: nil)
+        let inSideGutter = ptInTable.x < FiloNSTableView.sideMarqueeInset
+            || ptInTable.x > tableView.bounds.width - FiloNSTableView.sideMarqueeInset
+        let hitRow = tableView.row(at: ptInTable)
+        if inSideGutter || hitRow == -1 {
+            tableView.beginMarqueeSelection(with: event, overlayHost: self)
+            return
+        }
+        super.mouseDown(with: event)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        if let tableView = documentView as? FiloNSTableView {
+            let ptInTable = tableView.convert(event.locationInWindow, from: nil)
+            let inSideGutter = ptInTable.x < FiloNSTableView.sideMarqueeInset
+                || ptInTable.x > tableView.bounds.width - FiloNSTableView.sideMarqueeInset
+            let row = inSideGutter ? -1 : tableView.row(at: ptInTable)
+            return tableView.coordinator?.buildContextMenu(forRow: row)
+        }
+        return super.menu(for: event)
+    }
+
+    fileprivate func showMarquee(rect: NSRect) {
+        if marqueeView == nil {
+            let v = NSView(frame: rect)
+            v.wantsLayer = true
+            v.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.14).cgColor
+            v.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.85).cgColor
+            v.layer?.borderWidth = 1.0
+            v.layer?.cornerRadius = 6.0
+            v.layer?.cornerCurve = .continuous
+            addSubview(v)
+            marqueeView = v
+        } else {
+            marqueeView?.frame = rect
+            marqueeView?.isHidden = false
+        }
+    }
+
+    fileprivate func hideMarquee() {
+        marqueeView?.isHidden = true
+    }
+}
+
 final class FiloNSTableView: NSTableView {
+    static let sideMarqueeInset: CGFloat = 10
     weak var coordinator: FileTableView.Coordinator?
     private var lastAdaptiveWidth: CGFloat = 0
 
@@ -530,13 +614,17 @@ final class FiloNSTableView: NSTableView {
     }
 
     private func adaptColumnsToAvailableWidth() {
-        guard let clipWidth = enclosingScrollView?.contentView.bounds.width, clipWidth > 40 else { return }
-        if abs(clipWidth - lastAdaptiveWidth) < 2 { return }
-        lastAdaptiveWidth = clipWidth
+        guard let scrollView = enclosingScrollView else { return }
+        let clipWidth = scrollView.contentView.bounds.width
+        let sideInsets = scrollView.contentInsets.left + scrollView.contentInsets.right
+        let usableWidth = max(120, clipWidth - sideInsets)
+        guard usableWidth > 40 else { return }
+        if abs(usableWidth - lastAdaptiveWidth) < 2 { return }
+        lastAdaptiveWidth = usableWidth
 
-        let hideKind = clipWidth < 430
-        let hideDate = clipWidth < 310
-        let hideSize = clipWidth < 200
+        let hideKind = usableWidth < 430
+        let hideDate = usableWidth < 310
+        let hideSize = usableWidth < 200
 
         if let kindCol = tableColumn(withIdentifier: .init("kind")), kindCol.isHidden != hideKind {
             kindCol.isHidden = hideKind
@@ -553,16 +641,112 @@ final class FiloNSTableView: NSTableView {
             let visibleOthers = tableColumns
                 .filter { !$0.isHidden && $0 !== nameCol }
                 .reduce(CGFloat(0)) { $0 + $1.width + intercellSpacing.width }
-            let targetNameWidth = max(nameCol.minWidth, clipWidth - visibleOthers - 28)
+            let targetNameWidth = max(nameCol.minWidth, usableWidth - visibleOthers - 18)
             if abs(nameCol.width - targetNameWidth) > 2 {
                 nameCol.width = targetNameWidth
             }
         }
     }
 
+    override func mouseDown(with event: NSEvent) {
+        let ptInTable = convert(event.locationInWindow, from: nil)
+        let inSideGutter = ptInTable.x < Self.sideMarqueeInset
+            || ptInTable.x > bounds.width - Self.sideMarqueeInset
+        if (inSideGutter || row(at: ptInTable) == -1),
+           let scrollView = enclosingScrollView as? FiloTableScrollView {
+            beginMarqueeSelection(with: event, overlayHost: scrollView)
+            return
+        }
+        super.mouseDown(with: event)
+    }
+
+    /// Finder-style rubber-band marquee multi-selection from side gutters or empty rows.
+    fileprivate func beginMarqueeSelection(with initialEvent: NSEvent, overlayHost scrollView: FiloTableScrollView) {
+        window?.makeFirstResponder(self)
+        let flags = initialEvent.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let isExtending = flags.contains(.shift)
+        let isToggling = flags.contains(.command)
+        let baseSelection = (isExtending || isToggling) ? selectedRowIndexes : IndexSet()
+
+        let startInTable = convert(initialEvent.locationInWindow, from: nil)
+        var didDrag = false
+
+        window?.trackEvents(
+            matching: [.leftMouseDragged, .leftMouseUp],
+            timeout: NSEvent.foreverDuration,
+            mode: .eventTracking
+        ) { [weak self, weak scrollView] event, stop in
+            guard let self, let scrollView, let event else {
+                stop.pointee = true
+                return
+            }
+
+            if event.type == .leftMouseUp {
+                scrollView.hideMarquee()
+                if !didDrag && !isExtending && !isToggling {
+                    self.deselectAll(nil)
+                }
+                stop.pointee = true
+                return
+            }
+
+            // Auto-scroll smoothly when dragging near the top or bottom visible edge.
+            self.autoscroll(with: event)
+
+            let currentInTable = self.convert(event.locationInWindow, from: nil)
+            let dx = currentInTable.x - startInTable.x
+            let dy = currentInTable.y - startInTable.y
+            if !didDrag && hypot(dx, dy) < 4 {
+                return
+            }
+            didDrag = true
+
+            let marqueeInTable = NSRect(
+                x: min(startInTable.x, currentInTable.x),
+                y: min(startInTable.y, currentInTable.y),
+                width: abs(dx),
+                height: abs(dy)
+            )
+            let marqueeInHost = self.convert(marqueeInTable, to: scrollView)
+            scrollView.showMarquee(rect: marqueeInHost.intersection(scrollView.bounds))
+
+            // Match Finder list behavior: vertical overlap selects rows even when dragging in the side gutters.
+            var hitRows = IndexSet()
+            let totalRows = self.numberOfRows
+            for rowIndex in 0..<totalRows {
+                let rowRect = self.rect(ofRow: rowIndex)
+                if marqueeInTable.maxY >= rowRect.minY && marqueeInTable.minY <= rowRect.maxY {
+                    hitRows.insert(rowIndex)
+                }
+            }
+
+            let targetSelection: IndexSet
+            if isToggling {
+                var next = baseSelection
+                for row in hitRows {
+                    if next.contains(row) {
+                        next.remove(row)
+                    } else {
+                        next.insert(row)
+                    }
+                }
+                targetSelection = next
+            } else if isExtending {
+                targetSelection = baseSelection.union(hitRows)
+            } else {
+                targetSelection = hitRows
+            }
+
+            if self.selectedRowIndexes != targetSelection {
+                self.selectRowIndexes(targetSelection, byExtendingSelection: false)
+            }
+        }
+    }
+
     override func menu(for event: NSEvent) -> NSMenu? {
         let point = convert(event.locationInWindow, from: nil)
-        let row = self.row(at: point)
+        let inSideGutter = point.x < Self.sideMarqueeInset || point.x > bounds.width - Self.sideMarqueeInset
+        let row = inSideGutter ? -1 : self.row(at: point)
         return coordinator?.buildContextMenu(forRow: row)
     }
 
@@ -739,5 +923,97 @@ private final class NameCellView: NSTableCellView {
             }
             editor.selectedRange = NSRange(location: 0, length: stemLength)
         }
+    }
+}
+
+/// Custom table row view that renders rounded grouped selection highlights inside the inset margins.
+private final class FiloTableRowView: NSTableRowView {
+    override var isSelected: Bool {
+        didSet { needsDisplay = true }
+    }
+
+    override var isEmphasized: Bool {
+        didSet { needsDisplay = true }
+    }
+
+    override var isPreviousRowSelected: Bool {
+        didSet { needsDisplay = true }
+    }
+
+    override var isNextRowSelected: Bool {
+        didSet { needsDisplay = true }
+    }
+
+    override func drawSelection(in dirtyRect: NSRect) {
+        guard selectionHighlightStyle != .none else { return }
+        let selectionRect = bounds
+        let radius = min(8.0, min(selectionRect.width, selectionRect.height) / 2.0)
+        let path = Self.roundedRowPath(
+            rect: selectionRect,
+            radius: radius,
+            roundTop: !isPreviousRowSelected,
+            roundBottom: !isNextRowSelected
+        )
+        let color: NSColor = isEmphasized
+            ? .selectedContentBackgroundColor
+            : .unemphasizedSelectedContentBackgroundColor
+        color.setFill()
+        path.fill()
+    }
+
+    private static func roundedRowPath(
+        rect: NSRect,
+        radius: CGFloat,
+        roundTop: Bool,
+        roundBottom: Bool
+    ) -> NSBezierPath {
+        let rTop = roundTop ? radius : 0
+        let rBottom = roundBottom ? radius : 0
+        let path = NSBezierPath()
+
+        // NSTableRowView is flipped (+y downward), so increasing angle runs clockwise visually.
+        path.move(to: NSPoint(x: rect.minX, y: rect.minY + rTop))
+        if rTop > 0 {
+            path.appendArc(
+                withCenter: NSPoint(x: rect.minX + rTop, y: rect.minY + rTop),
+                radius: rTop,
+                startAngle: 180,
+                endAngle: 270,
+                clockwise: false
+            )
+            path.appendArc(
+                withCenter: NSPoint(x: rect.maxX - rTop, y: rect.minY + rTop),
+                radius: rTop,
+                startAngle: 270,
+                endAngle: 0,
+                clockwise: false
+            )
+        } else {
+            path.line(to: NSPoint(x: rect.minX, y: rect.minY))
+            path.line(to: NSPoint(x: rect.maxX, y: rect.minY))
+        }
+
+        if rBottom > 0 {
+            path.appendArc(
+                withCenter: NSPoint(x: rect.maxX - rBottom, y: rect.maxY - rBottom),
+                radius: rBottom,
+                startAngle: 0,
+                endAngle: 90,
+                clockwise: false
+            )
+            path.appendArc(
+                withCenter: NSPoint(x: rect.minX + rBottom, y: rect.maxY - rBottom),
+                radius: rBottom,
+                startAngle: 90,
+                endAngle: 180,
+                clockwise: false
+            )
+        } else {
+            path.line(to: NSPoint(x: rect.maxX, y: rect.maxY))
+            path.line(to: NSPoint(x: rect.minX, y: rect.maxY))
+        }
+
+        path.close()
+        return path
     }
 }

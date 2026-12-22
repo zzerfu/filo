@@ -35,8 +35,8 @@ struct FileIconGridView: NSViewRepresentable {
         scrollView.scrollerInsets = NSEdgeInsets(top: topInset, left: 0, bottom: bottomInset, right: 0)
 
         let layout = NSCollectionViewFlowLayout()
-        layout.sectionInset = NSEdgeInsets(top: 12, left: 10, bottom: 12, right: 10)
-        layout.minimumInteritemSpacing = 8
+        layout.sectionInset = NSEdgeInsets(top: 12, left: 24, bottom: 12, right: 24)
+        layout.minimumInteritemSpacing = 12
         layout.minimumLineSpacing = 14
         layout.itemSize = Self.cellSize(for: iconSize)
 

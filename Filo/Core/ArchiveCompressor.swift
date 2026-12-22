@@ -1,10 +1,83 @@
 import Darwin
 import Foundation
 
+public enum ArchiveFormat: String, CaseIterable, Identifiable, Sendable {
+    case sevenZ = "7z"
+    case zip = "zip"
+    case tarGz = "tar.gz"
+    case tarXz = "tar.xz"
+    case tarBz2 = "tar.bz2"
+    case tar = "tar"
+    case wim = "wim"
+
+    public var id: String { rawValue }
+    public var fileExtension: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .sevenZ: return "7Z（高压缩比）"
+        case .zip: return "ZIP（通用兼容）"
+        case .tarGz: return "TAR.GZ（gzip）"
+        case .tarXz: return "TAR.XZ（极限压缩）"
+        case .tarBz2: return "TAR.BZ2（bzip2）"
+        case .tar: return "TAR（仅打包）"
+        case .wim: return "WIM（镜像归档）"
+        }
+    }
+
+    public var shortLabel: String {
+        rawValue.uppercased()
+    }
+
+    public var supportsEncryption: Bool {
+        self == .sevenZ || self == .zip
+    }
+
+    public var supportsCompressionLevel: Bool {
+        self == .sevenZ || self == .zip
+    }
+
+    public var requiresSevenZip: Bool {
+        self == .sevenZ || self == .wim
+    }
+
+    /// Strips any known archive extension (including multi-part `.tar.gz`, `.tar.xz`, `.tar.bz2`).
+    public static func strippingArchiveExtension(from fileName: String) -> String {
+        let lower = fileName.lowercased()
+        for ext in [".tar.gz", ".tar.xz", ".tar.bz2", ".tgz", ".tbz2", ".txz", ".7z", ".zip", ".tar", ".wim"] {
+            if lower.hasSuffix(ext) {
+                return String(fileName.dropLast(ext.count))
+            }
+        }
+        return fileName
+    }
+}
+
+public enum ArchiveCompressionLevel: Int, CaseIterable, Identifiable, Sendable {
+    case store = 0
+    case fast = 1
+    case normal = 5
+    case high = 7
+    case ultra = 9
+
+    public var id: Int { rawValue }
+
+    public var title: String {
+        switch self {
+        case .store: return "仅存储（最快）"
+        case .fast: return "快速"
+        case .normal: return "标准"
+        case .high: return "较高"
+        case .ultra: return "极限（最小体积）"
+        }
+    }
+}
+
 public enum ArchiveCompressError: LocalizedError {
     case invalidPassword(String)
     case ptyFailure(Int32, String)
     case processFailed(Int32, String)
+    case sevenZipUnavailable(ArchiveFormat)
     case timeout
     case noInputs
 
@@ -16,7 +89,9 @@ public enum ArchiveCompressError: LocalizedError {
             return msg
         case .processFailed(let status, let detail):
             let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? "zip 退出码 \(status)" : trimmed
+            return trimmed.isEmpty ? "压缩工具退出码 \(status)" : trimmed
+        case .sevenZipUnavailable(let format):
+            return "未检测到 7-Zip（7zz），无法创建 .\(format.fileExtension) 格式压缩包"
         case .timeout:
             return "压缩超时，已中止操作"
         case .noInputs:
@@ -25,27 +100,70 @@ public enum ArchiveCompressError: LocalizedError {
     }
 }
 
-/// Runs `/usr/bin/zip` safely with atomic temp-file replacement and controlling-TTY password input.
+/// Multi-format local archive compressor integrating 7-Zip (`7zz`) with native macOS `zip` / `tar` fallbacks.
+/// Passwords are never placed in command-line arguments: `7zz` reads via stdin pipe and `/usr/bin/zip` via `forkpty`.
 public enum ArchiveCompressor {
     private static let zipExecutable = "/usr/bin/zip"
+    private static let tarExecutable = "/usr/bin/tar"
     private static let maxPasswordUTF8Bytes = 512
+
+    public static func sevenZipExecutableURL() -> URL? {
+        let fm = FileManager.default
+        var candidates: [URL] = []
+
+        // 1. Embedded helper inside Filo.app bundle (preferred zero-setup path).
+        candidates.append(Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/7zz"))
+        if let resURL = Bundle.main.resourceURL {
+            candidates.append(resURL.appendingPathComponent("7zz"))
+        }
+
+        // 2. Standard Homebrew & system locations (prefer libexec Mach-O over shell wrappers).
+        candidates.append(URL(fileURLWithPath: "/opt/homebrew/opt/sevenzip/libexec/7zz"))
+        candidates.append(URL(fileURLWithPath: "/usr/local/opt/sevenzip/libexec/7zz"))
+        if let home = ProcessInfo.processInfo.environment["HOME"], !home.isEmpty {
+            candidates.append(URL(fileURLWithPath: home).appendingPathComponent(".homebrew/opt/sevenzip/libexec/7zz"))
+            candidates.append(URL(fileURLWithPath: home).appendingPathComponent(".homebrew/bin/7zz"))
+        }
+        candidates.append(URL(fileURLWithPath: "/opt/homebrew/bin/7zz"))
+        candidates.append(URL(fileURLWithPath: "/usr/local/bin/7zz"))
+
+        // 3. PATH lookup.
+        if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
+            for dir in pathEnv.split(separator: ":") {
+                for name in ["7zz", "7z"] {
+                    candidates.append(URL(fileURLWithPath: String(dir)).appendingPathComponent(name))
+                }
+            }
+        }
+
+        return candidates.first { fm.isExecutableFile(atPath: $0.path) }
+    }
+
+    public static var isSevenZipAvailable: Bool {
+        sevenZipExecutableURL() != nil
+    }
 
     public static func compress(
         sources: [URL],
         baseDirectory: URL,
         destination: URL,
+        format: ArchiveFormat = .zip,
+        level: ArchiveCompressionLevel = .normal,
         password: String?,
+        encryptHeaders: Bool = true,
+        zipUseAES256: Bool = false,
         timeoutSeconds: TimeInterval = 300
     ) throws {
         guard !sources.isEmpty else {
             throw ArchiveCompressError.noInputs
         }
 
-        if let password, !password.isEmpty {
-            if password.contains("\n") || password.contains("\r") || password.contains("\0") {
+        let effectivePassword = (password?.isEmpty == false && format.supportsEncryption) ? password : nil
+        if let effectivePassword {
+            if effectivePassword.contains("\n") || effectivePassword.contains("\r") || effectivePassword.contains("\0") {
                 throw ArchiveCompressError.invalidPassword("密码不能包含换行或空字符")
             }
-            if password.utf8.count > maxPasswordUTF8Bytes {
+            if effectivePassword.utf8.count > maxPasswordUTF8Bytes {
                 throw ArchiveCompressError.invalidPassword("密码过长（最多 \(maxPasswordUTF8Bytes) 字节）")
             }
         }
@@ -55,38 +173,101 @@ public enum ArchiveCompressor {
         let cleanDest = destination.standardizedFileURL
         let destDir = cleanDest.deletingLastPathComponent()
 
-        // Must end with `.zip`, otherwise Info-ZIP appends `.zip` automatically.
-        let tempURL = destDir.appendingPathComponent(".filo-tmp-\(UUID().uuidString).zip")
+        // Temp filename must retain the target extension so 7zz/zip never append another suffix.
+        let tempURL = destDir.appendingPathComponent(".filo-tmp-\(UUID().uuidString).\(format.fileExtension)")
         defer {
             if fm.fileExists(atPath: tempURL.path) {
                 try? fm.removeItem(at: tempURL)
             }
         }
 
-        var args: [String] = ["-r", "-q"]
-        if let password, !password.isEmpty {
-            args.append("-e")
-        }
-        args.append(tempURL.path)
-        args.append("--")
-
-        for src in sources {
+        let relativeArgs = sources.map { src -> String in
             let cleanSrc = src.standardizedFileURL
             if cleanSrc.deletingLastPathComponent().path == cleanBase.path {
-                args.append(cleanSrc.lastPathComponent)
-            } else {
-                args.append(cleanSrc.path)
+                return cleanSrc.lastPathComponent
             }
+            return cleanSrc.path
         }
 
-        let effectivePassword = (password?.isEmpty == false) ? password : nil
-        let (status, output) = try runZip(
-            arguments: args,
-            currentDirectory: cleanBase,
-            password: effectivePassword,
-            timeoutSeconds: timeoutSeconds
-        )
+        let result: (Int32, String)
+        switch format {
+        case .sevenZ, .wim:
+            guard let sevenZipURL = sevenZipExecutableURL() else {
+                throw ArchiveCompressError.sevenZipUnavailable(format)
+            }
+            var args = ["a", "-t\(format.rawValue)", "-y"]
+            if format == .sevenZ {
+                args.append("-mx=\(level.rawValue)")
+                if effectivePassword != nil {
+                    if encryptHeaders { args.append("-mhe=on") }
+                    args.append("-p")
+                }
+            }
+            args.append(tempURL.path)
+            args.append("--")
+            args.append(contentsOf: relativeArgs)
+            result = try runProcess(
+                executableURL: sevenZipURL,
+                arguments: args,
+                currentDirectory: cleanBase,
+                stdinData: effectivePassword.map { Data("\($0)\n".utf8) },
+                timeoutSeconds: timeoutSeconds
+            )
 
+        case .zip:
+            if zipUseAES256, let sevenZipURL = sevenZipExecutableURL() {
+                var args = ["a", "-tzip", "-mx=\(level.rawValue)", "-y"]
+                if effectivePassword != nil {
+                    args.append("-mem=AES256")
+                    args.append("-p")
+                }
+                args.append(tempURL.path)
+                args.append("--")
+                args.append(contentsOf: relativeArgs)
+                result = try runProcess(
+                    executableURL: sevenZipURL,
+                    arguments: args,
+                    currentDirectory: cleanBase,
+                    stdinData: effectivePassword.map { Data("\($0)\n".utf8) },
+                    timeoutSeconds: timeoutSeconds
+                )
+            } else {
+                var args: [String] = ["-r", "-q", "-\(level.rawValue)"]
+                if effectivePassword != nil {
+                    args.append("-e")
+                }
+                args.append(tempURL.path)
+                args.append("--")
+                args.append(contentsOf: relativeArgs)
+                result = try runZip(
+                    arguments: args,
+                    currentDirectory: cleanBase,
+                    password: effectivePassword,
+                    timeoutSeconds: timeoutSeconds
+                )
+            }
+
+        case .tar, .tarGz, .tarBz2, .tarXz:
+            let flag: String
+            switch format {
+            case .tar: flag = "-cf"
+            case .tarGz: flag = "-czf"
+            case .tarBz2: flag = "-cjf"
+            case .tarXz: flag = "-cJf"
+            default: flag = "-cf"
+            }
+            var args: [String] = [flag, tempURL.path, "--"]
+            args.append(contentsOf: relativeArgs)
+            result = try runProcess(
+                executableURL: URL(fileURLWithPath: tarExecutable),
+                arguments: args,
+                currentDirectory: cleanBase,
+                stdinData: nil,
+                timeoutSeconds: timeoutSeconds
+            )
+        }
+
+        let (status, output) = result
         guard status == 0, fm.fileExists(atPath: tempURL.path) else {
             let sanitized = sanitize(output, redacting: effectivePassword)
             throw ArchiveCompressError.processFailed(status, sanitized)
@@ -104,32 +285,33 @@ public enum ArchiveCompressor {
         return output.replacingOccurrences(of: password, with: "••••")
     }
 
-    private static func runZip(
+    private static func runProcess(
+        executableURL: URL,
         arguments: [String],
         currentDirectory: URL,
-        password: String?,
+        stdinData: Data?,
         timeoutSeconds: TimeInterval
     ) throws -> (Int32, String) {
-        if let password {
-            return try runZipWithPTY(
-                arguments: arguments,
-                currentDirectory: currentDirectory,
-                password: password,
-                timeoutSeconds: timeoutSeconds
-            )
-        }
-
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: zipExecutable)
+        proc.executableURL = executableURL
         proc.currentDirectoryURL = currentDirectory
         proc.arguments = arguments
 
         let outPipe = Pipe()
         let errPipe = Pipe()
+        let inPipe = stdinData != nil ? Pipe() : nil
         proc.standardOutput = outPipe
         proc.standardError = errPipe
+        if let inPipe {
+            proc.standardInput = inPipe
+        }
 
         try proc.run()
+
+        if let inPipe, let stdinData {
+            inPipe.fileHandleForWriting.write(stdinData)
+            try? inPipe.fileHandleForWriting.close()
+        }
 
         // Drain both pipes concurrently so neither buffer can block the child process.
         let group = DispatchGroup()
@@ -164,6 +346,30 @@ public enum ArchiveCompressor {
             return (proc.terminationStatus, errText)
         }
         return (proc.terminationStatus, String(data: outData, encoding: .utf8) ?? "")
+    }
+
+    private static func runZip(
+        arguments: [String],
+        currentDirectory: URL,
+        password: String?,
+        timeoutSeconds: TimeInterval
+    ) throws -> (Int32, String) {
+        if let password {
+            return try runZipWithPTY(
+                arguments: arguments,
+                currentDirectory: currentDirectory,
+                password: password,
+                timeoutSeconds: timeoutSeconds
+            )
+        }
+
+        return try runProcess(
+            executableURL: URL(fileURLWithPath: zipExecutable),
+            arguments: arguments,
+            currentDirectory: currentDirectory,
+            stdinData: nil,
+            timeoutSeconds: timeoutSeconds
+        )
     }
 
     /// Uses `forkpty` so the child gets a real controlling TTY (`setsid` + `TIOCSCTTY`),

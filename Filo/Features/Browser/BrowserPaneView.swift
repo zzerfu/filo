@@ -48,8 +48,6 @@ struct BrowserPaneView: View {
                     ProgressView("正在加载…")
                         .controlSize(.small)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .animation(DesignTokens.springSilk, value: paneViewMode)
-            .animation(DesignTokens.springBouncy, value: tab.displayedItems.isEmpty)
                         .background(DesignTokens.contentBackground)
                 } else if tab.displayedItems.isEmpty {
                     emptyStateView
@@ -58,8 +56,6 @@ struct BrowserPaneView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .animation(DesignTokens.springSilk, value: paneViewMode)
-            .animation(DesignTokens.springBouncy, value: tab.displayedItems.isEmpty)
 
             // Soft top fade when scrolled beneath floating glass chrome
             VStack(spacing: 0) {

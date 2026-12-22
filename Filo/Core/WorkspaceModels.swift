@@ -137,8 +137,6 @@ public enum ContextMenuActionID: String, CaseIterable, Identifiable, Codable, Se
     case copyTo
     case rename
     case batchRename
-    case imageTools
-    case pdfTools
     case compressArchive
     case customFolderIcon
     case compareFolders
@@ -162,9 +160,7 @@ public enum ContextMenuActionID: String, CaseIterable, Identifiable, Codable, Se
         case .copyTo: return "复制到…"
         case .rename: return "重新命名"
         case .batchRename: return "批量重命名…"
-        case .imageTools: return "图片工具…"
-        case .pdfTools: return "PDF 工具…"
-        case .compressArchive: return "压缩 / 加密压缩…"
+        case .compressArchive: return "压缩"
         case .customFolderIcon: return "自定义文件夹图标…"
         case .compareFolders: return "文件夹对比同步…"
         case .addToTransit: return "发送到暂存区"

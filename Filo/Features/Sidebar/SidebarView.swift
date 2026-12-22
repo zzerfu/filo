@@ -175,6 +175,13 @@ struct SidebarView: View {
                         location: .directory(fav.url)
                     )
                 }
+                .onMove { source, destination in
+                    settings.moveFavorites(
+                        visiblePaths: favoriteItems.map(\.url.path),
+                        fromOffsets: source,
+                        toOffset: destination
+                    )
+                }
 
                 // Dedicated drop zone to add any folder straight into Favorites
                 HStack(spacing: 6) {

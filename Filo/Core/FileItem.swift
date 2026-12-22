@@ -79,6 +79,9 @@ public struct FileItem: Identifiable, Hashable, Sendable {
     }
 
     public static let browseableZipExtensions: Set<String> = ["zip", "cbz"]
+    public static let extractableArchiveExtensions: Set<String> = [
+        "zip", "cbz", "7z", "rar", "tar", "tgz", "tbz", "tbz2", "txz", "gz", "bz2", "xz", "wim", "cab", "iso", "jar", "war", "apk", "ipa"
+    ]
 
     public let id: String
     public let source: Source
@@ -165,6 +168,11 @@ public struct FileItem: Identifiable, Hashable, Sendable {
     public var isBrowseableZip: Bool {
         guard !isDirectory else { return false }
         return Self.browseableZipExtensions.contains(pathExtension)
+    }
+
+    public var isExtractableArchive: Bool {
+        guard !isDirectory, url != nil else { return false }
+        return Self.extractableArchiveExtensions.contains(pathExtension)
     }
 
     public var isNavigableFolder: Bool {

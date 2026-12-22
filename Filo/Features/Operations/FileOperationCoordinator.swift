@@ -517,7 +517,14 @@ final class FileOperationCoordinator: ObservableObject {
                 return
             }
             if first.isBrowseableZip, let url = first.url {
-                tab.navigate(to: .archive(archiveURL: url, innerPath: ""))
+                let defaultAppURL = NSWorkspace.shared.urlForApplication(toOpen: url)
+                let bundleID = defaultAppURL.flatMap { Bundle(url: $0)?.bundleIdentifier }
+                // Only take over browsing inside Filo when no default app is set or the default is Finder (or Filo itself).
+                if bundleID == nil || bundleID == "com.apple.finder" || bundleID == Bundle.main.bundleIdentifier {
+                    tab.navigate(to: .archive(archiveURL: url, innerPath: ""))
+                } else {
+                    FileOperations.openItem(url)
+                }
                 return
             }
         }
@@ -884,6 +891,171 @@ final class FileOperationCoordinator: ObservableObject {
         let text = items.map(\.name).joined(separator: "\n")
         clipboard.copyText(text)
         showToast("已拷贝名称")
+    }
+
+    func extractArchive(_ item: FileItem) {
+        guard let archiveURL = item.url, item.isExtractableArchive else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = archiveURL.deletingLastPathComponent()
+        panel.prompt = "解压到此处"
+        panel.message = "选择「\(archiveURL.lastPathComponent)」的解压目标文件夹"
+        guard panel.runModal() == .OK, let destDir = panel.url else { return }
+        performArchiveExtraction(archiveURL: archiveURL, destinationDirectory: destDir, wrapInSubfolder: false, password: nil)
+    }
+
+    func quickExtractArchive(_ item: FileItem) {
+        guard let archiveURL = item.url, item.isExtractableArchive else { return }
+        let destDir = archiveURL.deletingLastPathComponent()
+        let scopeToken = scopeManager.beginAccess(to: [archiveURL, destDir])
+
+        Task { [weak self] in
+            let inspectResult = await Task.detached(priority: .userInitiated) { () -> Result<ArchiveRootInspection, Error> in
+                defer { scopeToken.endAccess() }
+                return Result { try ArchiveExtractor.inspectRoot(archiveURL: archiveURL) }
+            }.value
+
+            guard let self else { return }
+            switch inspectResult {
+            case .failure(let error):
+                self.alertMessage = error.localizedDescription
+
+            case .success(let inspection):
+                if inspection.isEncrypted {
+                    guard let pwd = self.promptArchivePassword(archiveName: archiveURL.lastPathComponent) else { return }
+                    self.inspectWithPasswordAndQuickExtract(archiveURL: archiveURL, destinationDirectory: destDir, password: pwd)
+                    return
+                }
+                self.confirmAndQuickExtract(archiveURL: archiveURL, destinationDirectory: destDir, inspection: inspection, password: nil)
+            }
+        }
+    }
+
+    private func inspectWithPasswordAndQuickExtract(archiveURL: URL, destinationDirectory: URL, password: String) {
+        let scopeToken = scopeManager.beginAccess(to: [archiveURL, destinationDirectory])
+        Task { [weak self] in
+            let inspectResult = await Task.detached(priority: .userInitiated) { () -> Result<ArchiveRootInspection, Error> in
+                defer { scopeToken.endAccess() }
+                return Result { try ArchiveExtractor.inspectRoot(archiveURL: archiveURL, password: password) }
+            }.value
+
+            guard let self else { return }
+            switch inspectResult {
+            case .success(let inspection):
+                self.confirmAndQuickExtract(archiveURL: archiveURL, destinationDirectory: destinationDirectory, inspection: inspection, password: password)
+            case .failure(let error):
+                if case ArchiveExtractError.wrongPassword = error {
+                    if let retryPwd = self.promptArchivePassword(archiveName: archiveURL.lastPathComponent, errorHint: "密码不正确，请重新输入") {
+                        self.inspectWithPasswordAndQuickExtract(archiveURL: archiveURL, destinationDirectory: destinationDirectory, password: retryPwd)
+                    }
+                } else {
+                    self.alertMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func confirmAndQuickExtract(
+        archiveURL: URL,
+        destinationDirectory: URL,
+        inspection: ArchiveRootInspection,
+        password: String?
+    ) {
+        let wrapInSubfolder: Bool
+        if inspection.hasMultipleTopLevelItems {
+            let folderName = ArchiveFormat.strippingArchiveExtension(from: archiveURL.lastPathComponent)
+            let alert = NSAlert()
+            alert.alertStyle = .informational
+            alert.messageText = "压缩包根目录包含 \(inspection.topLevelNames.count) 个项目"
+            alert.informativeText = "「\(archiveURL.lastPathComponent)」解压后会在当前目录散开多个文件或文件夹。请选择解压方式："
+            alert.addButton(withTitle: "放入「\(folderName)」文件夹")
+            alert.addButton(withTitle: "直接解压到当前目录")
+            alert.addButton(withTitle: "取消")
+            let response = alert.runModal()
+            if response == .alertFirstButtonReturn {
+                wrapInSubfolder = true
+            } else if response == .alertSecondButtonReturn {
+                wrapInSubfolder = false
+            } else {
+                return
+            }
+        } else {
+            // Single folder or single file at root: extract directly into current directory.
+            wrapInSubfolder = false
+        }
+
+        performArchiveExtraction(
+            archiveURL: archiveURL,
+            destinationDirectory: destinationDirectory,
+            wrapInSubfolder: wrapInSubfolder,
+            password: password
+        )
+    }
+
+    private func performArchiveExtraction(
+        archiveURL: URL,
+        destinationDirectory: URL,
+        wrapInSubfolder: Bool,
+        password: String?
+    ) {
+        startBackgroundOperation(
+            title: "正在解压",
+            total: 1,
+            scopeURLs: [archiveURL, destinationDirectory],
+            work: { onProgress in
+                onProgress(0, 1, archiveURL.lastPathComponent)
+                let outputDir = try ArchiveExtractor.extract(
+                    archiveURL: archiveURL,
+                    to: destinationDirectory,
+                    wrapInSubfolder: wrapInSubfolder,
+                    password: password
+                )
+                onProgress(1, 1, archiveURL.lastPathComponent)
+                return outputDir
+            },
+            onSuccess: { outputDir in
+                LocalFileIndex.shared.upsert(urls: [outputDir])
+                self.tabManager.reloadTabs(affectedDirectories: [destinationDirectory])
+                self.showToast(wrapInSubfolder
+                    ? "已解压到「\(outputDir.lastPathComponent)」"
+                    : "已解压「\(archiveURL.lastPathComponent)」")
+            },
+            onFailure: { error in
+                switch error {
+                case ArchiveExtractError.passwordRequired:
+                    if let pwd = self.promptArchivePassword(archiveName: archiveURL.lastPathComponent) {
+                        self.performArchiveExtraction(archiveURL: archiveURL, destinationDirectory: destinationDirectory, wrapInSubfolder: wrapInSubfolder, password: pwd)
+                    }
+                case ArchiveExtractError.wrongPassword:
+                    if let pwd = self.promptArchivePassword(archiveName: archiveURL.lastPathComponent, errorHint: "密码不正确，请重新输入") {
+                        self.performArchiveExtraction(archiveURL: archiveURL, destinationDirectory: destinationDirectory, wrapInSubfolder: wrapInSubfolder, password: pwd)
+                    }
+                case is CancellationError:
+                    self.showToast("已取消解压")
+                default:
+                    self.alertMessage = error.localizedDescription
+                }
+            }
+        )
+    }
+
+    private func promptArchivePassword(archiveName: String, errorHint: String? = nil) -> String? {
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = "输入解压密码"
+        alert.informativeText = errorHint ?? "「\(archiveName)」已加密，请输入密码："
+        let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.placeholderString = "密码"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "继续解压")
+        alert.addButton(withTitle: "取消")
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        let value = field.stringValue
+        return value.isEmpty ? nil : value
     }
 
     func extractArchiveEntry(_ item: FileItem) {

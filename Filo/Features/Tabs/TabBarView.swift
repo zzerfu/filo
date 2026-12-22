@@ -21,10 +21,13 @@ struct TabBarView: View {
     @State private var renamingGroupID: UUID?
     @State private var renameGroupText: String = ""
     @State private var jellyPulseTabID: UUID?
+    @State private var visualSelectedTabID: UUID?
+    @State private var hoveredTabID: UUID?
+    @State private var tabBarWidth: CGFloat = 0
+    @State private var fallbackCapacityBytes: Int64?
 
     private var activeAvailableCapacity: Int64? {
-        tabManager.activeTab.availableCapacityBytes
-            ?? FileOperations.availableCapacity(for: URL(fileURLWithPath: "/"))
+        tabManager.activeTab.availableCapacityBytes ?? fallbackCapacityBytes
     }
 
     private var groupedTabSections: [(group: TabGroup?, tabs: [BrowserTab])] {
@@ -48,44 +51,115 @@ struct TabBarView: View {
     }
 
     var body: some View {
-        let selectedID = tabManager.primarySelectedTab.id
+        let selectedID = visualSelectedTabID ?? tabManager.primarySelectedTab.id
+        let sections = groupedTabSections
+        let visibleTabs: [BrowserTab] = sections.flatMap { section -> [BrowserTab] in
+            if let group = section.group, group.isCollapsed {
+                return []
+            }
+            return section.tabs
+        }
+        let groupChipCount = sections.reduce(0) { $0 + ($1.group != nil ? 1 : 0) }
+        let groupChipsWidth = sections.reduce(CGFloat(0)) { partial, section in
+            guard let group = section.group else { return partial }
+            return partial + TabBarLayout.groupChipWidth(
+                name: group.name,
+                count: section.tabs.count,
+                isCollapsed: group.isCollapsed
+            )
+        }
+        let tabWidths = TabBarLayout.computeWidths(
+            tabs: visibleTabs,
+            selectedID: selectedID,
+            hoveredID: hoveredTabID,
+            availableWidth: tabBarWidth,
+            groupChipsWidth: groupChipsWidth,
+            groupChipCount: groupChipCount
+        )
+        let totalItemCount = visibleTabs.count + groupChipCount
+        let totalGaps = CGFloat(max(0, totalItemCount - 1)) * TabBarLayout.itemSpacing
+        let totalContentWidth = tabWidths.values.reduce(0, +)
+            + groupChipsWidth
+            + totalGaps
+            + TabBarLayout.containerPadding * 2
+        let trailingSpacerWidth = max(0, tabBarWidth - totalContentWidth - TabBarLayout.itemSpacing)
 
         FiloGlassContainer(spacing: 8) {
             HStack(spacing: 8) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 4) {
-                        ForEach(Array(groupedTabSections.enumerated()), id: \.offset) { _, section in
-                            if let group = section.group {
-                                groupChip(group: group, count: section.tabs.count)
-                                if !group.isCollapsed {
+                ScrollViewReader { scrollProxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: TabBarLayout.itemSpacing) {
+                            ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
+                                if let group = section.group {
+                                    groupChip(group: group, count: section.tabs.count)
+                                    if !group.isCollapsed {
+                                        ForEach(section.tabs) { tab in
+                                            tabRow(
+                                                tab: tab,
+                                                selectedID: selectedID,
+                                                width: tabWidths[tab.id] ?? TabBarLayout.iconOnlyWidth,
+                                                groupColor: group.color
+                                            )
+                                            .id(tab.id)
+                                        }
+                                    }
+                                } else {
                                     ForEach(section.tabs) { tab in
-                                        tabRow(tab: tab, selectedID: selectedID, groupColor: group.color)
+                                        tabRow(
+                                            tab: tab,
+                                            selectedID: selectedID,
+                                            width: tabWidths[tab.id] ?? TabBarLayout.iconOnlyWidth,
+                                            groupColor: nil
+                                        )
+                                        .id(tab.id)
                                     }
                                 }
-                            } else {
-                                ForEach(section.tabs) { tab in
-                                    tabRow(tab: tab, selectedID: selectedID, groupColor: nil)
-                                }
+                            }
+
+                            if trailingSpacerWidth > 1 {
+                                Color.clear
+                                    .frame(width: trailingSpacerWidth, height: DesignTokens.tabBarHeight - 6)
+                                    .contentShape(Rectangle())
+                                    .onTapGesture(count: 2) {
+                                        withAnimation(DesignTokens.springBouncy) {
+                                            _ = tabManager.openNewTab()
+                                        }
+                                    }
                             }
                         }
-
-                        Color.clear
-                            .frame(minWidth: 36, maxWidth: .infinity)
-                            .frame(height: DesignTokens.tabBarHeight - 6)
-                            .contentShape(Rectangle())
-                            .onTapGesture(count: 2) {
-                                withAnimation(DesignTokens.springBouncy) {
-                                    _ = tabManager.openNewTab()
-                                }
-                            }
+                        .padding(TabBarLayout.containerPadding)
+                        .background(TabBarWheelScrollBridge())
+                        .animation(DesignTokens.springJelly, value: selectedID)
+                        .animation(TabBarLayout.hoverAnimation, value: hoveredTabID)
+                        .animation(DesignTokens.springBouncy, value: tabManager.tabs.map(\.id))
+                        .animation(DesignTokens.springBouncy, value: settings.tabGroups.map(\.isCollapsed))
                     }
-                    .padding(3)
-                    .animation(DesignTokens.springJelly, value: selectedID)
-                    .animation(DesignTokens.springBouncy, value: tabManager.tabs.map(\.id))
-                    .animation(DesignTokens.springBouncy, value: settings.tabGroups.map(\.isCollapsed))
+                    .onChange(of: tabManager.primarySelectedTab.id) { _, newID in
+                        DispatchQueue.main.async {
+                            guard tabManager.primarySelectedTab.id == newID else { return }
+                            withAnimation(DesignTokens.springSilk) {
+                                scrollProxy.scrollTo(newID)
+                            }
+                        }
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .frame(height: DesignTokens.tabBarHeight)
+                .background(
+                    GeometryReader { geo in
+                        Color.clear
+                            .onAppear {
+                                if abs(tabBarWidth - geo.size.width) > 0.5 {
+                                    tabBarWidth = geo.size.width
+                                }
+                            }
+                            .onChange(of: geo.size.width) { _, newWidth in
+                                if abs(tabBarWidth - newWidth) > 0.5 {
+                                    tabBarWidth = newWidth
+                                }
+                            }
+                    }
+                )
                 .filoGlassCapsule(interactive: false)
 
                 Button {
@@ -124,6 +198,29 @@ struct TabBarView: View {
         .padding(.horizontal, 10)
         .padding(.top, DesignTokens.tabBarTopPadding)
         .padding(.bottom, DesignTokens.tabBarBottomPadding)
+        .onAppear {
+            visualSelectedTabID = tabManager.primarySelectedTab.id
+            if fallbackCapacityBytes == nil {
+                Task.detached(priority: .utility) {
+                    let cap = FileOperations.availableCapacity(for: URL(fileURLWithPath: "/"))
+                    await MainActor.run {
+                        fallbackCapacityBytes = cap
+                    }
+                }
+            }
+        }
+        .onChange(of: tabManager.primarySelectedTab.id) { _, newID in
+            if visualSelectedTabID != newID {
+                withAnimation(DesignTokens.springJelly) {
+                    visualSelectedTabID = newID
+                }
+            }
+        }
+        .onChange(of: tabManager.tabs.map(\.id)) { _, ids in
+            if let hoveredTabID, !ids.contains(hoveredTabID) {
+                self.hoveredTabID = nil
+            }
+        }
         .sheet(isPresented: Binding(
             get: { newGroupTargetTabID != nil },
             set: { if !$0 { newGroupTargetTabID = nil } }
@@ -198,18 +295,36 @@ struct TabBarView: View {
     }
 
     @ViewBuilder
-    private func tabRow(tab: BrowserTab, selectedID: UUID, groupColor: FinderTag?) -> some View {
+    private func tabRow(tab: BrowserTab, selectedID: UUID, width: CGFloat, groupColor: FinderTag?) -> some View {
         TabItemView(
             tab: tab,
+            width: width,
             isSelected: tab.id == selectedID,
+            isHovering: hoveredTabID == tab.id,
             canClose: tabManager.tabs.count > 1,
             isFileDropTargeted: fileDropHoveredTabID == tab.id,
             groupColor: groupColor,
             jellyPulsing: jellyPulseTabID == tab.id,
             namespace: tabGlassNamespace,
+            onHoverChange: { hovering in
+                withAnimation(TabBarLayout.hoverAnimation) {
+                    if hovering {
+                        hoveredTabID = tab.id
+                    } else if hoveredTabID == tab.id {
+                        hoveredTabID = nil
+                    }
+                }
+            },
             onSelect: {
-                withAnimation(DesignTokens.springJelly) {
+                // Switch underlying AppKit file browser immediately (zero cross-window animation lag),
+                // while letting the top Liquid Glass tab pill glide & bounce like jelly.
+                var instant = Transaction()
+                instant.disablesAnimations = true
+                withTransaction(instant) {
                     tabManager.selectTab(id: tab.id)
+                }
+                withAnimation(DesignTokens.springJelly) {
+                    visualSelectedTabID = tab.id
                     jellyPulseTabID = tab.id
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
@@ -221,6 +336,9 @@ struct TabBarView: View {
                 }
             },
             onClose: {
+                if hoveredTabID == tab.id {
+                    hoveredTabID = nil
+                }
                 withAnimation(DesignTokens.springBouncy) {
                     tabManager.closeTab(id: tab.id)
                 }
@@ -231,6 +349,7 @@ struct TabBarView: View {
             removal: .scale(scale: 0.72).combined(with: .opacity)
         ))
         .onDrag {
+            hoveredTabID = nil
             draggingTabID = tab.id
             return NSItemProvider(object: "filo-tab:\(tab.id.uuidString)" as NSString)
         }
@@ -367,22 +486,176 @@ struct TabBarView: View {
     }
 }
 
+@MainActor
+private enum TabBarLayout {
+    static let iconOnlyWidth: CGFloat = 34
+    static let compactTextThreshold: CGFloat = 56
+    static let relaxedMinWidth: CGFloat = 106
+    static let activeMinWidth: CGFloat = 96
+    static let maxWidth: CGFloat = 204
+    static let itemSpacing: CGFloat = 4
+    static let containerPadding: CGFloat = 3
+    static let hoverAnimation = Animation.spring(duration: 0.24, bounce: 0.14)
+
+    private static let regularTitleFont = NSFont.systemFont(ofSize: 12, weight: .regular)
+    private static let semiboldTitleFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
+    private static let groupTitleFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
+    private static let groupCountFont = NSFont.systemFont(ofSize: 9.5, weight: .bold)
+
+    static func measureTitleWidth(_ title: String, isSelected: Bool) -> CGFloat {
+        let font = isSelected ? semiboldTitleFont : regularTitleFont
+        return ceil((title as NSString).size(withAttributes: [.font: font]).width)
+    }
+
+    static func groupChipWidth(name: String, count: Int, isCollapsed: Bool) -> CGFloat {
+        let nameWidth = ceil((name as NSString).size(withAttributes: [.font: groupTitleFont]).width)
+        // padding(8*2) + dot(7) + spacing(4) + name + spacing(4) + chevron(10)
+        var width: CGFloat = 41 + nameWidth
+        if isCollapsed {
+            let countWidth = ceil(("\(count)" as NSString).size(withAttributes: [.font: groupCountFont]).width)
+            width += 4 + countWidth
+        }
+        return width
+    }
+
+    static func naturalWidth(for title: String, isSelected: Bool) -> CGFloat {
+        // padding(10*2) + icon(16) + spacing(6) + small slack(2)
+        let raw = measureTitleWidth(title, isSelected: isSelected) + 44
+        return min(max(raw, activeMinWidth), maxWidth)
+    }
+
+    static func relaxedWidth(for title: String, isSelected: Bool) -> CGFloat {
+        let raw = measureTitleWidth(title, isSelected: isSelected) + 44
+        return min(max(raw, relaxedMinWidth), maxWidth)
+    }
+
+    static func computeWidths(
+        tabs: [BrowserTab],
+        selectedID: UUID,
+        hoveredID: UUID?,
+        availableWidth: CGFloat,
+        groupChipsWidth: CGFloat,
+        groupChipCount: Int
+    ) -> [UUID: CGFloat] {
+        guard !tabs.isEmpty else { return [:] }
+        guard availableWidth > 0 else {
+            return Dictionary(uniqueKeysWithValues: tabs.map {
+                ($0.id, relaxedWidth(for: $0.title, isSelected: $0.id == selectedID))
+            })
+        }
+
+        let itemCount = tabs.count + groupChipCount
+        let totalGaps = CGFloat(max(0, itemCount - 1)) * itemSpacing
+        let budget = availableWidth - containerPadding * 2 - groupChipsWidth - totalGaps
+
+        let relaxedMap = Dictionary(uniqueKeysWithValues: tabs.map {
+            ($0.id, relaxedWidth(for: $0.title, isSelected: $0.id == selectedID))
+        })
+        var widths: [UUID: CGFloat] = [:]
+
+        if relaxedMap.values.reduce(0, +) <= budget {
+            widths = relaxedMap
+        } else {
+            let activeTab = tabs.first(where: { $0.id == selectedID })
+            let activeWidth = activeTab.map { naturalWidth(for: $0.title, isSelected: true) } ?? 0
+            if let activeTab {
+                widths[activeTab.id] = activeWidth
+            }
+
+            let inactiveTabs = tabs.filter { $0.id != selectedID }
+            if !inactiveTabs.isEmpty {
+                let remaining = budget - activeWidth
+                let equalShare = remaining / CGFloat(inactiveTabs.count)
+                if equalShare < compactTextThreshold {
+                    for tab in inactiveTabs {
+                        widths[tab.id] = iconOnlyWidth
+                    }
+                } else {
+                    let allocated = allocateWaterFilled(
+                        tabs: inactiveTabs,
+                        relaxedMap: relaxedMap,
+                        budget: remaining
+                    )
+                    for (id, w) in allocated {
+                        widths[id] = w < compactTextThreshold ? iconOnlyWidth : w
+                    }
+                }
+            }
+        }
+
+        // Expand hovered tab independently so tabs to its left never shift under the pointer.
+        if let hoveredID, let hoveredTab = tabs.first(where: { $0.id == hoveredID }) {
+            let current = widths[hoveredID] ?? iconOnlyWidth
+            let expanded = naturalWidth(for: hoveredTab.title, isSelected: hoveredID == selectedID)
+            if expanded > current {
+                widths[hoveredID] = expanded
+            }
+        }
+
+        return widths
+    }
+
+    private static func allocateWaterFilled(
+        tabs: [BrowserTab],
+        relaxedMap: [UUID: CGFloat],
+        budget: CGFloat
+    ) -> [UUID: CGFloat] {
+        var result: [UUID: CGFloat] = [:]
+        var remainingBudget = budget
+        var pending = tabs.sorted { (relaxedMap[$0.id] ?? relaxedMinWidth) < (relaxedMap[$1.id] ?? relaxedMinWidth) }
+
+        while !pending.isEmpty {
+            let share = remainingBudget / CGFloat(pending.count)
+            let shortest = pending[0]
+            let shortestRelaxed = relaxedMap[shortest.id] ?? relaxedMinWidth
+            if shortestRelaxed <= share {
+                result[shortest.id] = shortestRelaxed
+                remainingBudget -= shortestRelaxed
+                pending.removeFirst()
+            } else {
+                for tab in pending {
+                    result[tab.id] = share
+                }
+                break
+            }
+        }
+        return result
+    }
+}
+
 private struct TabItemView: View {
     @ObservedObject var tab: BrowserTab
+    let width: CGFloat
     let isSelected: Bool
+    let isHovering: Bool
     let canClose: Bool
     let isFileDropTargeted: Bool
     let groupColor: FinderTag?
     let jellyPulsing: Bool
     let namespace: Namespace.ID
+    let onHoverChange: (Bool) -> Void
     let onSelect: () -> Void
     let onClose: () -> Void
 
-    @State private var isHovering = false
+    private var showsTitle: Bool {
+        isSelected || isHovering || width >= TabBarLayout.compactTextThreshold
+    }
+
+    private var isCompact: Bool {
+        !showsTitle
+    }
+
+    private var horizontalPadding: CGFloat {
+        isCompact ? 0 : (width < 82 ? 7 : 10)
+    }
+
+    private var contentSpacing: CGFloat {
+        isCompact ? 0 : (width < 82 ? 4 : 6)
+    }
 
     var body: some View {
         Button(action: onSelect) {
-            HStack(spacing: 6) {
+            HStack(spacing: contentSpacing) {
                 ZStack {
                     if canClose && isHovering {
                         Image(systemName: "xmark")
@@ -401,17 +674,20 @@ private struct TabItemView: View {
                 }
                 .frame(width: 16, height: 16)
 
-                Text(tab.title)
-                    .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(isSelected ? .primary : .secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                if showsTitle {
+                    Text(tab.title)
+                        .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                        .foregroundStyle(isSelected ? .primary : .secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .transition(.opacity)
 
-                Spacer(minLength: 0)
+                    Spacer(minLength: 0)
+                }
             }
-            .padding(.horizontal, 10)
-            .frame(minWidth: 106, maxWidth: 204)
-            .frame(height: DesignTokens.tabBarHeight - 6)
+            .padding(.horizontal, horizontalPadding)
+            .frame(width: width, height: DesignTokens.tabBarHeight - 6, alignment: isCompact ? .center : .leading)
+            .clipped()
             .background {
                 if isSelected {
                     // Native macOS 26 interactive Liquid Glass capsule morphs smoothly across tabs like jelly.
@@ -440,11 +716,7 @@ private struct TabItemView: View {
         }
         .buttonStyle(FiloJellyButtonStyle(scaleDown: 0.93))
         .help(tab.location.canonicalPath)
-        .onHover { hovering in
-            withAnimation(DesignTokens.springSnappy) {
-                isHovering = hovering
-            }
-        }
+        .onHover(perform: onHoverChange)
     }
 
     @ViewBuilder
@@ -518,5 +790,89 @@ private struct TabDropDelegate: DropDelegate {
             }
         }
         return true
+    }
+}
+
+/// Translates vertical mouse-wheel scrolling over the horizontal tab bar into horizontal scroll offset,
+/// while letting horizontal trackpad swipes and Shift+wheel pass through natively.
+private struct TabBarWheelScrollBridge: NSViewRepresentable {
+    func makeNSView(context: Context) -> WheelScrollBridgeView {
+        WheelScrollBridgeView()
+    }
+
+    func updateNSView(_ nsView: WheelScrollBridgeView, context: Context) {}
+
+    static func dismantleNSView(_ nsView: WheelScrollBridgeView, coordinator: ()) {
+        nsView.stopMonitoring()
+    }
+
+    final class WheelScrollBridgeView: NSView {
+        private var scrollMonitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil {
+                startMonitoring()
+            } else {
+                stopMonitoring()
+            }
+        }
+
+        deinit {
+            stopMonitoring()
+        }
+
+        private func startMonitoring() {
+            guard scrollMonitor == nil else { return }
+            scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                guard let self else { return event }
+                return self.handleScrollWheel(event) ? nil : event
+            }
+        }
+
+        func stopMonitoring() {
+            if let scrollMonitor {
+                NSEvent.removeMonitor(scrollMonitor)
+                self.scrollMonitor = nil
+            }
+        }
+
+        private func handleScrollWheel(_ event: NSEvent) -> Bool {
+            guard let scrollView = enclosingScrollView,
+                  let window = scrollView.window,
+                  event.window === window,
+                  let documentView = scrollView.documentView else {
+                return false
+            }
+
+            let locationInScrollView = scrollView.convert(event.locationInWindow, from: nil)
+            guard scrollView.bounds.contains(locationInScrollView) else {
+                return false
+            }
+
+            let deltaX = event.scrollingDeltaX
+            let deltaY = event.scrollingDeltaY
+            // Keep native horizontal trackpad swipes and Shift+Wheel momentum untouched.
+            guard abs(deltaY) > abs(deltaX), deltaY != 0 else {
+                return false
+            }
+
+            let clipView = scrollView.contentView
+            let clipBounds = clipView.bounds
+            let minX = -scrollView.contentInsets.left
+            let maxX = max(minX, documentView.bounds.width + scrollView.contentInsets.right - clipBounds.width)
+            guard maxX > minX + 0.5 else {
+                return false
+            }
+
+            let horizontalDelta = event.hasPreciseScrollingDeltas ? deltaY : deltaY * 32.0
+            // Match macOS scroll sign convention: scrolling down (negative deltaY) reveals tabs to the right.
+            let targetX = min(max(minX, clipBounds.origin.x - horizontalDelta), maxX)
+            if abs(targetX - clipBounds.origin.x) > 0.01 {
+                clipView.scroll(to: NSPoint(x: targetX, y: clipBounds.origin.y))
+                scrollView.reflectScrolledClipView(clipView)
+            }
+            return true
+        }
     }
 }

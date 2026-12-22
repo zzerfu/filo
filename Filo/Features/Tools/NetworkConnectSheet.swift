@@ -30,53 +30,95 @@ struct NetworkConnectSheet: View {
 
             Divider()
 
-            Form {
-                Section("服务器地址（通过 macOS 系统挂载）") {
-                    HStack(spacing: 6) {
-                        ForEach(protocolPresets, id: \.0) { title, prefix in
-                            Button(title) { address = prefix }
-                                .controlSize(.mini)
-                                .filoGlassButton()
-                        }
-                    }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("服务器地址（通过 macOS 系统挂载）")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.primary)
 
-                    TextField("例如：smb://192.168.1.10/Share 或 ftp://host", text: $address)
-                        .textFieldStyle(.roundedBorder)
-                    TextField("收藏备注名（可选）", text: $labelName)
-                        .textFieldStyle(.roundedBorder)
-                    Text("支持 SMB / AFP / NFS / WebDAV 读写挂载，FTP 为只读浏览；认证由 macOS 钥匙串安全处理。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                Section("已收藏服务器") {
-                    if settings.savedServers.isEmpty {
-                        Text("暂无已保存的网络位置")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(settings.savedServers) { server in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(server.name).font(.system(size: 12.5, weight: .medium))
-                                    Text(server.address).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 6) {
+                                ForEach(protocolPresets, id: \.0) { title, prefix in
+                                    Button(title) { address = prefix }
+                                        .controlSize(.mini)
+                                        .filoGlassButton()
                                 }
                                 Spacer()
-                                Button("连接") { connect(urlString: server.address) }
-                                    .controlSize(.small)
-                                    .filoGlassButton()
-                                Button {
-                                    settings.savedServers.removeAll { $0.id == server.id }
-                                } label: {
-                                    Image(systemName: "trash").font(.system(size: 11)).foregroundStyle(.secondary)
+                            }
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("服务器地址")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                TextField("例如：smb://192.168.1.10/Share 或 ftp://host", text: $address)
+                                    .textFieldStyle(.roundedBorder)
+                                    .multilineTextAlignment(.leading)
+                                    .frame(maxWidth: .infinity)
+                            }
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("收藏备注名（可选）")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                TextField("例如：家庭 NAS / 办公室共享盘", text: $labelName)
+                                    .textFieldStyle(.roundedBorder)
+                                    .multilineTextAlignment(.leading)
+                                    .frame(maxWidth: .infinity)
+                            }
+
+                            Text("支持 SMB / AFP / NFS / WebDAV 读写挂载，FTP 为只读浏览；认证由 macOS 钥匙串安全处理。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(12)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Color.primary.opacity(0.04))
+                        )
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("已收藏服务器")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.primary)
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            if settings.savedServers.isEmpty {
+                                Text("暂无已保存的网络位置")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            } else {
+                                ForEach(settings.savedServers) { server in
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(server.name).font(.system(size: 12.5, weight: .medium))
+                                            Text(server.address).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        Button("连接") { connect(urlString: server.address) }
+                                            .controlSize(.small)
+                                            .filoGlassButton()
+                                        Button {
+                                            settings.savedServers.removeAll { $0.id == server.id }
+                                        } label: {
+                                            Image(systemName: "trash").font(.system(size: 11)).foregroundStyle(.secondary)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
                                 }
-                                .buttonStyle(.plain)
                             }
                         }
+                        .padding(12)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Color.primary.opacity(0.04))
+                        )
                     }
                 }
+                .padding(16)
             }
-            .formStyle(.grouped)
 
             Divider()
 

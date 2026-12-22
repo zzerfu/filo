@@ -29,26 +29,27 @@ struct SplitWorkspaceContainer<PaneContent: View>: View {
             )
 
             ZStack(alignment: .topLeading) {
-                ForEach(Array(panes.enumerated()), id: \.element.id) { index, tab in
-                    if index < plan.frames.count {
-                        let rect = plan.frames[index]
-                        let isActive = !isSplit || (index == activeIdx)
-                        let inset = plan.topInsets[index]
+                // Key by pane slot index so switching tabs in the top bar reuses the live AppKit
+                // scroll/table/grid views instantaneously instead of tearing down & recreating them.
+                ForEach(0..<min(panes.count, plan.frames.count), id: \.self) { index in
+                    let tab = panes[index]
+                    let rect = plan.frames[index]
+                    let isActive = !isSplit || (index == activeIdx)
+                    let inset = plan.topInsets[index]
 
-                        paneContainer(
-                            tab: tab,
-                            index: index,
-                            isSplit: isSplit,
-                            isActive: isActive,
-                            topInset: inset,
-                            size: rect.size
-                        )
-                        .position(x: rect.midX, y: rect.midY)
-                        .transition(.asymmetric(
-                            insertion: .scale(scale: 0.90).combined(with: .opacity),
-                            removal: .scale(scale: 0.88).combined(with: .opacity)
-                        ))
-                    }
+                    paneContainer(
+                        tab: tab,
+                        index: index,
+                        isSplit: isSplit,
+                        isActive: isActive,
+                        topInset: inset,
+                        size: rect.size
+                    )
+                    .position(x: rect.midX, y: rect.midY)
+                    .transition(.asymmetric(
+                        insertion: .scale(scale: 0.92).combined(with: .opacity),
+                        removal: .scale(scale: 0.90).combined(with: .opacity)
+                    ))
                 }
 
                 if isSplit {

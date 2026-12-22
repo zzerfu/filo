@@ -36,9 +36,9 @@ struct BrowserActions {
     var copyToDestination: ([FileItem]) -> Void = { _ in }
     var shareItems: ([FileItem], NSView?) -> Void = { _, _ in }
     var openBatchRename: ([FileItem]) -> Void = { _ in }
-    var openImageTools: ([FileItem]) -> Void = { _ in }
-    var openPDFTools: ([FileItem]) -> Void = { _ in }
     var openCompressArchive: ([FileItem]) -> Void = { _ in }
+    var extractArchive: (FileItem) -> Void = { _ in }
+    var quickExtractArchive: (FileItem) -> Void = { _ in }
     var openCustomFolderIcon: (FileItem) -> Void = { _ in }
     var openFolderCompare: ([FileItem]) -> Void = { _ in }
     var addToTransit: ([FileItem]) -> Void = { _ in }

@@ -5,8 +5,6 @@ import UniformTypeIdentifiers
 
 enum ActiveToolSheet: Identifiable {
     case batchRename([URL])
-    case imageTools([URL])
-    case pdfTools([URL])
     case compressArchive([URL])
     case customFolderIcon(URL)
     case folderCompare(URL?, URL?)
@@ -16,8 +14,6 @@ enum ActiveToolSheet: Identifiable {
     var id: String {
         switch self {
         case .batchRename: return "batchRename"
-        case .imageTools: return "imageTools"
-        case .pdfTools: return "pdfTools"
         case .compressArchive: return "compressArchive"
         case .customFolderIcon(let u): return "customIcon:\(u.path)"
         case .folderCompare: return "folderCompare"
@@ -271,24 +267,6 @@ struct MainWindowView: View {
                 },
                 onClose: { activeToolSheet = nil }
             )
-        case .imageTools(let urls):
-            ImageToolsSheet(
-                urls: urls,
-                onCompleted: { msg in
-                    tabManager.reloadAllTabs()
-                    fileOps.showToast(msg)
-                },
-                onClose: { activeToolSheet = nil }
-            )
-        case .pdfTools(let urls):
-            PDFToolsSheet(
-                urls: urls,
-                onCompleted: { msg in
-                    tabManager.reloadAllTabs()
-                    fileOps.showToast(msg)
-                },
-                onClose: { activeToolSheet = nil }
-            )
         case .compressArchive(let urls):
             ArchiveCompressSheet(
                 urls: urls,
@@ -396,13 +374,7 @@ struct MainWindowView: View {
                 Button("批量重命名…", systemImage: "textformat.abc") {
                     openBatchRenameTool(items: activeTab.selectedItems)
                 }
-                Button("图片工具箱…", systemImage: "photo.on.rectangle.angled") {
-                    openImageTool(items: activeTab.selectedItems)
-                }
-                Button("PDF 工具箱…", systemImage: "doc.richtext") {
-                    openPDFTool(items: activeTab.selectedItems)
-                }
-                Button("压缩 / 加密压缩…", systemImage: "doc.zipper") {
+                Button("压缩…", systemImage: "doc.zipper") {
                     openCompressTool(items: activeTab.selectedItems)
                 }
                 Divider()
@@ -603,9 +575,9 @@ struct MainWindowView: View {
             copyToDestination: fileOps.copyToDestination,
             shareItems: fileOps.shareItems,
             openBatchRename: openBatchRenameTool,
-            openImageTools: openImageTool,
-            openPDFTools: openPDFTool,
             openCompressArchive: openCompressTool,
+            extractArchive: fileOps.extractArchive,
+            quickExtractArchive: fileOps.quickExtractArchive,
             openCustomFolderIcon: { item in
                 if let u = item.url { activeToolSheet = .customFolderIcon(u) }
             },
@@ -649,8 +621,6 @@ struct MainWindowView: View {
         switch kind {
         case "lightningSearch": LightningSearchPanelController.shared.toggle()
         case "batchRename": openBatchRenameTool(items: activeTab.selectedItems)
-        case "imageTools": openImageTool(items: activeTab.selectedItems)
-        case "pdfTools": openPDFTool(items: activeTab.selectedItems)
         case "compress": openCompressTool(items: activeTab.selectedItems)
         case "compare": openFolderCompareTool(items: activeTab.selectedItems)
         case "folderIcon": openCustomFolderIconTool(items: activeTab.selectedItems)
@@ -716,36 +686,6 @@ struct MainWindowView: View {
             return
         }
         activeToolSheet = .batchRename(urls)
-    }
-
-    private func openImageTool(items: [FileItem]) {
-        let images = items.filter { $0.contentType?.conforms(to: .image) == true }.compactMap(\.url)
-        if !images.isEmpty {
-            activeToolSheet = .imageTools(images)
-            return
-        }
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.image]
-        panel.allowsMultipleSelection = true
-        panel.prompt = "打开图片"
-        if panel.runModal() == .OK, !panel.urls.isEmpty {
-            activeToolSheet = .imageTools(panel.urls)
-        }
-    }
-
-    private func openPDFTool(items: [FileItem]) {
-        let pdfs = items.filter { $0.contentType?.conforms(to: .pdf) == true || $0.pathExtension == "pdf" }.compactMap(\.url)
-        if !pdfs.isEmpty {
-            activeToolSheet = .pdfTools(pdfs)
-            return
-        }
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.pdf]
-        panel.allowsMultipleSelection = true
-        panel.prompt = "打开 PDF"
-        if panel.runModal() == .OK, !panel.urls.isEmpty {
-            activeToolSheet = .pdfTools(panel.urls)
-        }
     }
 
     private func openCompressTool(items: [FileItem]) {

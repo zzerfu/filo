@@ -111,8 +111,6 @@ final class FileContextMenuBuilder: NSObject {
         let settings = AppSettings.shared
         let allDisk = items.allSatisfy { $0.url != nil }
         let single = items.count == 1 ? items.first : nil
-        let hasImages = items.contains { $0.contentType?.conforms(to: .image) == true }
-        let hasPDFs = items.contains { $0.contentType?.conforms(to: .pdf) == true || $0.pathExtension == "pdf" }
         let folderCount = items.filter { $0.isNavigableFolder && $0.url != nil }.count
 
         var needsSeparator = false
@@ -140,6 +138,10 @@ final class FileContextMenuBuilder: NSObject {
                 }
                 if let single, single.isArchiveEntry && !single.isDirectory && !single.isEncryptedArchiveEntry {
                     addItem(menu, title: "导出此文件…", action: #selector(handleExtractEntry))
+                }
+                if let single, single.isExtractableArchive {
+                    addItem(menu, title: "解压…", action: #selector(handleExtractArchive))
+                    addItem(menu, title: "快速解压", action: #selector(handleQuickExtractArchive))
                 }
                 needsSeparator = true
 
@@ -181,19 +183,9 @@ final class FileContextMenuBuilder: NSObject {
                     addItem(menu, title: "批量重命名…", action: #selector(handleBatchRename))
                 }
 
-            case .imageTools:
-                if allDisk && hasImages {
-                    addItem(menu, title: "图片工具…", action: #selector(handleImageTools))
-                }
-
-            case .pdfTools:
-                if allDisk && hasPDFs {
-                    addItem(menu, title: "PDF 工具…", action: #selector(handlePDFTools))
-                }
-
             case .compressArchive:
                 if allDisk {
-                    addItem(menu, title: "压缩 / 加密压缩…", action: #selector(handleCompressArchive))
+                    addItem(menu, title: "压缩", action: #selector(handleCompressArchive))
                 }
 
             case .customFolderIcon:
@@ -287,9 +279,13 @@ final class FileContextMenuBuilder: NSObject {
         if let single = items.first { actions.beginRename(single) }
     }
     @objc private func handleBatchRename() { actions.openBatchRename(items) }
-    @objc private func handleImageTools() { actions.openImageTools(items) }
-    @objc private func handlePDFTools() { actions.openPDFTools(items) }
     @objc private func handleCompressArchive() { actions.openCompressArchive(items) }
+    @objc private func handleExtractArchive() {
+        if let single = items.first { actions.extractArchive(single) }
+    }
+    @objc private func handleQuickExtractArchive() {
+        if let single = items.first { actions.quickExtractArchive(single) }
+    }
     @objc private func handleCustomFolderIcon() {
         if let single = items.first { actions.openCustomFolderIcon(single) }
     }

@@ -350,8 +350,10 @@ final class FloatingShelfController: NSObject {
 
     private func ensurePanel() {
         guard panel == nil else { return }
+        // Extra transparent margin keeps SwiftUI's soft shadow unclipped while disabling
+        // NSPanel's rectangular window shadow/border that caused a visible dark outer frame.
         let p = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 428, height: 356),
+            contentRect: NSRect(x: 0, y: 0, width: 468, height: 392),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -361,7 +363,7 @@ final class FloatingShelfController: NSObject {
         p.hidesOnDeactivate = false
         p.backgroundColor = .clear
         p.isOpaque = false
-        p.hasShadow = true
+        p.hasShadow = false
         p.isMovableByWindowBackground = false
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 
@@ -373,7 +375,10 @@ final class FloatingShelfController: NSObject {
                 self?.isAirDropPresenting = presenting
             }
         )
-        p.contentView = NSHostingView(rootView: root)
+        let hostingView = NSHostingView(rootView: root)
+        hostingView.wantsLayer = true
+        hostingView.layer?.backgroundColor = NSColor.clear.cgColor
+        p.contentView = hostingView
         self.panel = p
     }
 
@@ -386,17 +391,18 @@ final class FloatingShelfController: NSObject {
         let full = screen.frame
         let visible = screen.visibleFrame
         let size = panel.frame.size
+        let shadowPad: CGFloat = 24
         let origin: NSPoint
         switch edge {
         case .topNotch:
             let topY: CGFloat = anchorInfo.hasNotch
                 ? (full.maxY - anchorInfo.anchorRect.height)
                 : (full.maxY - 6)
-            origin = NSPoint(x: anchorInfo.anchorRect.midX - size.width / 2, y: topY - size.height)
+            origin = NSPoint(x: anchorInfo.anchorRect.midX - size.width / 2, y: topY + shadowPad - size.height)
         case .left:
-            origin = NSPoint(x: visible.minX + 6, y: visible.midY - size.height / 2)
+            origin = NSPoint(x: visible.minX + 6 - shadowPad, y: visible.midY - size.height / 2)
         case .right:
-            origin = NSPoint(x: visible.maxX - size.width - 6, y: visible.midY - size.height / 2)
+            origin = NSPoint(x: visible.maxX - size.width - 6 + shadowPad, y: visible.midY - size.height / 2)
         }
         panel.setFrameOrigin(origin)
     }
@@ -556,7 +562,7 @@ final class FloatingShelfController: NSObject {
             guard shouldAutoClose else { return }
             if isDraggingOverTrigger || NSEvent.pressedMouseButtons != 0 { return }
 
-            let expanded = panel.frame.insetBy(dx: -28, dy: -24)
+            let expanded = panel.frame.insetBy(dx: -4, dy: 0)
             let triggerTopBonus = NSRect(
                 x: target.anchorRect.minX - 60,
                 y: full.maxY - 48,
@@ -756,7 +762,7 @@ private struct FloatingShelfView: View {
         .frame(width: 420, height: 344)
         .filoGlassRounded(cornerRadius: presentation.edge == .topNotch ? 22 : 18)
         .clipShape(RoundedRectangle(cornerRadius: presentation.edge == .topNotch ? 22 : 18, style: .continuous))
-        .shadow(color: .black.opacity(0.22), radius: 18, y: 8)
+        .shadow(color: .black.opacity(0.20), radius: 14, y: 6)
         .scaleEffect(
             x: presentation.isExpanded ? 1.0 : (presentation.edge == .topNotch ? 0.36 : 0.18),
             y: presentation.isExpanded ? 1.0 : (presentation.edge == .topNotch ? 0.14 : 0.36),
@@ -764,7 +770,7 @@ private struct FloatingShelfView: View {
         )
         .offset(presentation.isExpanded ? .zero : closedOffset)
         .opacity(presentation.isExpanded ? 1.0 : 0.0)
-        .padding(4)
+        .padding(24)
         .onAppear {
             loadDownloads()
             syncAirDropSelection()
@@ -958,19 +964,32 @@ private struct FloatingShelfView: View {
 
                 HStack {
                     Spacer()
+                    let hasSelection = !selectedItems.isEmpty
                     Button {
                         sendViaAirDrop(urls: selectedItems)
                     } label: {
                         Label(
-                            selectedItems.isEmpty ? "请选择文件" : "隔空投送（\(selectedItems.count) 项）",
+                            hasSelection ? "隔空投送（\(selectedItems.count) 项）" : "请选择文件",
                             systemImage: "wave.3.up.circle.fill"
                         )
                         .font(.system(size: 12, weight: .semibold))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
+                        .foregroundStyle(hasSelection ? Color.white : Color.secondary)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 6)
+                        .background(
+                            Capsule()
+                                .fill(hasSelection ? Color.accentColor : Color.primary.opacity(0.10))
+                        )
+                        .shadow(
+                            color: hasSelection ? Color.accentColor.opacity(0.35) : .clear,
+                            radius: 6,
+                            y: 2
+                        )
+                        .contentShape(Capsule())
                     }
-                    .disabled(selectedItems.isEmpty)
-                    .filoGlassButton(prominent: true)
+                    .buttonStyle(FiloJellyButtonStyle())
+                    .disabled(!hasSelection)
+                    .animation(DesignTokens.springSnappy, value: hasSelection)
                     Spacer()
                 }
                 .padding(.bottom, 10)
