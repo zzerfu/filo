@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import FiloCore
@@ -734,6 +735,624 @@ struct FiloCoreTests {
         let reader = ZipArchiveReader()
         #expect(throws: (any Error).self) {
             _ = try reader.listDirectory(archiveURL: badZip, innerPath: "", showHidden: false)
+        }
+    }
+
+    @Test("PayloadParser parses CrAU manifest, extracts RAW/BZ2/XZ/ZSTD/ZERO partitions from bin and STORED OTA zip, and validates SHA-256")
+    func payloadParserEndToEnd() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        func appendVarint(_ v: UInt64, to out: inout Data) {
+            var value = v
+            while true {
+                var byte = UInt8(value & 0x7F)
+                value >>= 7
+                if value != 0 {
+                    byte |= 0x80
+                    out.append(byte)
+                } else {
+                    out.append(byte)
+                    break
+                }
+            }
+        }
+
+        func pbVarint(field: UInt64, value: UInt64) -> Data {
+            var d = Data()
+            appendVarint((field << 3) | 0, to: &d)
+            appendVarint(value, to: &d)
+            return d
+        }
+
+        func pbBytes(field: UInt64, payload: Data) -> Data {
+            var d = Data()
+            appendVarint((field << 3) | 2, to: &d)
+            appendVarint(UInt64(payload.count), to: &d)
+            d.append(payload)
+            return d
+        }
+
+        func pbString(field: UInt64, value: String) -> Data {
+            pbBytes(field: field, payload: Data(value.utf8))
+        }
+
+        func pbExtent(startBlock: UInt64, numBlocks: UInt64) -> Data {
+            var d = Data()
+            d.append(pbVarint(field: 1, value: startBlock))
+            d.append(pbVarint(field: 2, value: numBlocks))
+            return d
+        }
+
+        func pbOp(
+            type: PayloadOperationType,
+            dataOffset: UInt64,
+            dataLength: UInt64,
+            extents: [(UInt64, UInt64)],
+            dataHash: Data?
+        ) -> Data {
+            var d = Data()
+            d.append(pbVarint(field: 1, value: UInt64(type.rawValue)))
+            if dataLength > 0 || type == .replace {
+                d.append(pbVarint(field: 2, value: dataOffset))
+                d.append(pbVarint(field: 3, value: dataLength))
+            }
+            for (s, n) in extents {
+                d.append(pbBytes(field: 6, payload: pbExtent(startBlock: s, numBlocks: n)))
+            }
+            if let dataHash {
+                d.append(pbBytes(field: 8, payload: dataHash))
+            }
+            return d
+        }
+
+        func pbPartition(name: String, size: UInt64, hash: Data, ops: [Data]) -> Data {
+            var info = Data()
+            info.append(pbVarint(field: 1, value: size))
+            info.append(pbBytes(field: 2, payload: hash))
+
+            var d = Data()
+            d.append(pbString(field: 1, value: name))
+            d.append(pbBytes(field: 7, payload: info))
+            for op in ops {
+                d.append(pbBytes(field: 8, payload: op))
+            }
+            return d
+        }
+
+        func runTool(_ exe: String, _ args: [String], stdin: Data? = nil) throws -> Data {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: exe)
+            p.arguments = args
+            let out = Pipe()
+            let err = Pipe()
+            p.standardOutput = out
+            p.standardError = err
+            if let stdin {
+                let inp = Pipe()
+                p.standardInput = inp
+                try p.run()
+                try inp.fileHandleForWriting.write(contentsOf: stdin)
+                try inp.fileHandleForWriting.close()
+            } else {
+                try p.run()
+            }
+            let data = out.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            guard p.terminationStatus == 0 else {
+                let msg = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                throw NSError(domain: "PayloadTest", code: Int(p.terminationStatus), userInfo: [NSLocalizedDescriptionKey: msg])
+            }
+            return data
+        }
+
+        func appendBE64(_ v: UInt64, to out: inout Data) {
+            var be = v.bigEndian
+            withUnsafeBytes(of: &be) { out.append(contentsOf: $0) }
+        }
+
+        func appendBE32(_ v: UInt32, to out: inout Data) {
+            var be = v.bigEndian
+            withUnsafeBytes(of: &be) { out.append(contentsOf: $0) }
+        }
+
+        let blockSize = 4096
+
+        // 1. boot: non-block-aligned (8192 + 512 bytes) across REPLACE + ZERO + REPLACE
+        let bootBlock0 = Data((0..<blockSize).map { UInt8(($0 * 7) & 0xFF) })
+        let bootBlock1 = Data(count: blockSize)
+        let bootTail512 = Data((0..<512).map { UInt8(($0 + 0x5A) & 0xFF) })
+        let bootTailPadded = bootTail512 + Data(count: blockSize - 512)
+        let bootExpected = bootBlock0 + bootBlock1 + bootTail512
+        let bootHash = Data(SHA256.hash(data: bootExpected))
+
+        // 2. vendor_boot: REPLACE_BZ via /usr/bin/bzip2
+        let vendorExpected = Data((0..<6144).map { UInt8(($0 * 13 + 3) & 0xFF) })
+        let vendorHash = Data(SHA256.hash(data: vendorExpected))
+        let vendorBZ2 = try runTool("/usr/bin/bzip2", ["-c"], stdin: vendorExpected)
+
+        var dataBlob = Data()
+        var partitionsPB: [Data] = []
+
+        let bootOp0Offset = UInt64(dataBlob.count)
+        dataBlob.append(bootBlock0)
+        let bootOp2Offset = UInt64(dataBlob.count)
+        dataBlob.append(bootTailPadded)
+        partitionsPB.append(pbPartition(
+            name: "boot",
+            size: UInt64(bootExpected.count),
+            hash: bootHash,
+            ops: [
+                pbOp(type: .replace, dataOffset: bootOp0Offset, dataLength: UInt64(bootBlock0.count), extents: [(0, 1)], dataHash: Data(SHA256.hash(data: bootBlock0))),
+                pbOp(type: .zero, dataOffset: 0, dataLength: 0, extents: [(1, 1)], dataHash: nil),
+                pbOp(type: .replace, dataOffset: bootOp2Offset, dataLength: UInt64(bootTailPadded.count), extents: [(2, 1)], dataHash: Data(SHA256.hash(data: bootTailPadded)))
+            ]
+        ))
+
+        let vendorOffset = UInt64(dataBlob.count)
+        dataBlob.append(vendorBZ2)
+        partitionsPB.append(pbPartition(
+            name: "vendor_boot",
+            size: UInt64(vendorExpected.count),
+            hash: vendorHash,
+            ops: [
+                pbOp(type: .replaceBZ, dataOffset: vendorOffset, dataLength: UInt64(vendorBZ2.count), extents: [(0, 2)], dataHash: Data(SHA256.hash(data: vendorBZ2)))
+            ]
+        ))
+
+        // 3. init_boot (XZ) & dtbo (ZSTD) when 7zz is available
+        var initExpected: Data?
+        var dtboExpected: Data?
+        if let sevenZip = ArchiveCompressor.sevenZipExecutableURL() {
+            let initRaw = Data((0..<8192).map { UInt8(($0 * 3 + 11) & 0xFF) })
+            let initFile = root.appendingPathComponent("init_src.bin")
+            let initXZFile = root.appendingPathComponent("init_src.xz")
+            try initRaw.write(to: initFile)
+            _ = try runTool(sevenZip.path, ["a", "-txz", initXZFile.path, initFile.path, "-y"])
+            let initXZ = try Data(contentsOf: initXZFile)
+            let initOffset = UInt64(dataBlob.count)
+            dataBlob.append(initXZ)
+            initExpected = initRaw
+            partitionsPB.append(pbPartition(
+                name: "init_boot",
+                size: UInt64(initRaw.count),
+                hash: Data(SHA256.hash(data: initRaw)),
+                ops: [
+                    pbOp(type: .replaceXZ, dataOffset: initOffset, dataLength: UInt64(initXZ.count), extents: [(0, 2)], dataHash: Data(SHA256.hash(data: initXZ)))
+                ]
+            ))
+
+            // Valid minimal ZSTD frame encoding "hello" (5 bytes).
+            let zstFrame = Data([0x28, 0xb5, 0x2f, 0xfd, 0x20, 0x05, 0x29, 0x00, 0x00, 0x68, 0x65, 0x6c, 0x6c, 0x6f])
+            let zstRaw = Data("hello".utf8)
+            let dtboOffset = UInt64(dataBlob.count)
+            dataBlob.append(zstFrame)
+            dtboExpected = zstRaw
+            partitionsPB.append(pbPartition(
+                name: "dtbo",
+                size: UInt64(zstRaw.count),
+                hash: Data(SHA256.hash(data: zstRaw)),
+                ops: [
+                    pbOp(type: .replaceZstd, dataOffset: dtboOffset, dataLength: UInt64(zstFrame.count), extents: [(0, 1)], dataHash: Data(SHA256.hash(data: zstFrame)))
+                ]
+            ))
+        }
+
+        // 4. system_delta: incremental SOURCE_COPY op
+        partitionsPB.append(pbPartition(
+            name: "system_delta",
+            size: UInt64(blockSize),
+            hash: Data(),
+            ops: [
+                pbOp(type: .sourceCopy, dataOffset: 0, dataLength: 0, extents: [(0, 1)], dataHash: nil)
+            ]
+        ))
+
+        var manifestPB = Data()
+        manifestPB.append(pbVarint(field: 3, value: UInt64(blockSize)))
+        manifestPB.append(pbVarint(field: 12, value: 0))
+        for p in partitionsPB {
+            manifestPB.append(pbBytes(field: 13, payload: p))
+        }
+        manifestPB.append(pbString(field: 18, value: "2026-03-05"))
+
+        var metadataSig = Data([0xDE, 0xAD, 0xBE, 0xEF])
+        var payloadBytes = Data("CrAU".utf8)
+        appendBE64(2, to: &payloadBytes)
+        appendBE64(UInt64(manifestPB.count), to: &payloadBytes)
+        appendBE32(UInt32(metadataSig.count), to: &payloadBytes)
+        payloadBytes.append(manifestPB)
+        payloadBytes.append(metadataSig)
+        payloadBytes.append(dataBlob)
+        metadataSig.removeAll()
+
+        let payloadURL = root.appendingPathComponent("payload.bin")
+        try payloadBytes.write(to: payloadURL)
+
+        // Inspect standalone payload.bin
+        let manifest = try PayloadParser.inspect(url: payloadURL)
+        #expect(manifest.version == 2)
+        #expect(manifest.blockSize == 4096)
+        #expect(manifest.securityPatchLevel == "2026-03-05")
+        #expect(manifest.partitions.first(where: { $0.name == "system_delta" })?.isIncrementalOnly == true)
+        #expect(manifest.partitions.first(where: { $0.name == "boot" })?.isIncrementalOnly == false)
+
+        // Incremental partition must fail cleanly before writing anything
+        let incOut = root.appendingPathComponent("inc-out", isDirectory: true)
+        #expect(throws: PayloadError.self) {
+            _ = try PayloadParser.extract(manifest: manifest, partitionNames: ["system_delta"], to: incOut, verifyHash: true)
+        }
+
+        // Extract standalone full partitions
+        let extractNames = manifest.extractablePartitions.map(\.name)
+        let outBin = root.appendingPathComponent("out-bin", isDirectory: true)
+        let resBin = try PayloadParser.extract(manifest: manifest, partitionNames: extractNames, to: outBin, verifyHash: true)
+        #expect(resBin.extractedFiles.count == extractNames.count)
+        #expect(resBin.verifiedCount == extractNames.count)
+        #expect(try Data(contentsOf: outBin.appendingPathComponent("boot.img")) == bootExpected)
+        #expect(try Data(contentsOf: outBin.appendingPathComponent("vendor_boot.img")) == vendorExpected)
+        if let initExpected {
+            #expect(try Data(contentsOf: outBin.appendingPathComponent("init_boot.img")) == initExpected)
+        }
+        if let dtboExpected {
+            #expect(try Data(contentsOf: outBin.appendingPathComponent("dtbo.img")) == dtboExpected)
+        }
+
+        // Pack payload.bin with STORED (-0) into ota.zip and test zero-copy inspect + extract
+        let storedZip = root.appendingPathComponent("ota.zip")
+        _ = try runTool("/usr/bin/zip", ["-j", "-0", storedZip.path, payloadURL.path])
+        #expect(PayloadParser.findPayloadEntryInZip(archiveURL: storedZip) != nil)
+        let zipManifest = try PayloadParser.inspect(url: storedZip)
+        let outZip = root.appendingPathComponent("out-zip", isDirectory: true)
+        let resZip = try PayloadParser.extract(manifest: zipManifest, partitionNames: ["boot", "vendor_boot"], to: outZip, verifyHash: true)
+        #expect(resZip.extractedFiles.count == 2)
+        #expect(try Data(contentsOf: outZip.appendingPathComponent("boot.img")) == bootExpected)
+        #expect(try Data(contentsOf: outZip.appendingPathComponent("vendor_boot.img")) == vendorExpected)
+
+        // DEFLATED (-9) payload.bin inside ZIP must throw compressedZipEntryNotSupported
+        let deflatedZip = root.appendingPathComponent("compressed-ota.zip")
+        _ = try runTool("/usr/bin/zip", ["-j", "-9", deflatedZip.path, payloadURL.path])
+        do {
+            _ = try PayloadParser.inspect(url: deflatedZip)
+            Issue.record("Expected compressedZipEntryNotSupported error")
+        } catch let error as PayloadError {
+            if case .compressedZipEntryNotSupported = error {
+                // Expected
+            } else {
+                Issue.record("Unexpected PayloadError: \(error)")
+            }
+        }
+
+        // Corrupt 1 byte in boot data blob -> hashMismatch and zero leftover temp files
+        var corrupted = payloadBytes
+        let flipIndex = 24 + manifestPB.count + 4 + Int(bootOp0Offset) + 10
+        corrupted[flipIndex] ^= 0xFF
+        let corruptURL = root.appendingPathComponent("corrupt-payload.bin")
+        try corrupted.write(to: corruptURL)
+        let corruptManifest = try PayloadParser.inspect(url: corruptURL)
+        let corruptOut = root.appendingPathComponent("out-corrupt", isDirectory: true)
+        do {
+            _ = try PayloadParser.extract(manifest: corruptManifest, partitionNames: ["boot"], to: corruptOut, verifyHash: true)
+            Issue.record("Expected hashMismatch error")
+        } catch let error as PayloadError {
+            if case .hashMismatch = error {
+                // Expected
+            } else {
+                Issue.record("Unexpected PayloadError: \(error)")
+            }
+        }
+        let leftovers = (try? FileManager.default.contentsOfDirectory(atPath: corruptOut.path)) ?? []
+        #expect(leftovers.filter { $0.contains(".filo-tmp-") }.isEmpty)
+
+        // Invalid magic throws invalidMagic
+        let badMagic = root.appendingPathComponent("bad.bin")
+        try Data("NOT_CRAU_AT_ALL_1234567890".utf8).write(to: badMagic)
+        do {
+            _ = try PayloadParser.inspect(url: badMagic)
+            Issue.record("Expected invalidMagic error")
+        } catch let error as PayloadError {
+            if case .invalidMagic = error {
+                // Expected
+            } else {
+                Issue.record("Unexpected PayloadError: \(error)")
+            }
+        }
+    }
+
+    @Test("ArchiveFormatRegistry detects magic signatures, resolves split volumes, and probes 7zz capabilities")
+    func archiveFormatRegistryAndMagic() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let registry = ArchiveFormatRegistry.shared
+        #expect(registry.allRegisteredExtensions.count >= 35)
+        #expect(registry.isArchiveExtension("iso"))
+        #expect(registry.isArchiveExtension("zst"))
+        #expect(registry.isArchiveExtension("deb"))
+        #expect(registry.isArchiveExtension("epub"))
+        #expect(registry.isArchiveExtension("vhd"))
+        #expect(registry.isArchiveExtension("cb7"))
+        #expect(registry.isBrowseableFileName("book.epub"))
+        #expect(registry.isBrowseableFileName("disk.iso"))
+        #expect(registry.isBrowseableFileName("comic.cbr"))
+        #expect(LightningFileCategory.classify(ext: "iso", isDirectory: false) == .archive)
+        #expect(LightningFileCategory.classify(ext: "epub", isDirectory: false) == .archive)
+        #expect(LightningFileCategory.classify(ext: "zst", isDirectory: false) == .archive)
+
+        // Magic tests (A1)
+        func writeFile(_ name: String, _ bytes: Data) throws -> URL {
+            let u = root.appendingPathComponent(name)
+            try bytes.write(to: u)
+            return u
+        }
+        #expect(registry.detectMagicFormat(at: try writeFile("m_crau", Data("CrAU\u{0}\u{0}\u{0}\u{2}".utf8)))?.id == "payload")
+        #expect(registry.detectMagicFormat(at: try writeFile("m_sqfs", Data("hsqs01234567".utf8)))?.id == "squashfs")
+        #expect(registry.detectMagicFormat(at: try writeFile("m_7z", Data([0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C, 0x00, 0x04])))?.id == "7z")
+        #expect(registry.detectMagicFormat(at: try writeFile("m_rar", Data([0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x01, 0x00])))?.id == "rar")
+
+        var tarHeader = Data(count: 512)
+        tarHeader.replaceSubrange(257..<262, with: Data("ustar".utf8))
+        #expect(registry.detectMagicFormat(at: try writeFile("m_tar", tarHeader))?.id == "tar")
+
+        var extHeader = Data(count: 2048)
+        extHeader[1080] = 0x53
+        extHeader[1081] = 0xEF
+        #expect(registry.detectMagicFormat(at: try writeFile("m_ext", extHeader))?.id == "img")
+
+        // Unknown .bin must NOT be flagged as extractable
+        let randomBin = try writeFile("unknown.bin", Data("plain random binary data 12345".utf8))
+        #expect(!registry.capability(for: randomBin).canExtract)
+        #expect(!registry.capability(for: randomBin).canBrowse)
+
+        // Dynamic 7zz capability probe (C2)
+        if ArchiveCompressor.isSevenZipAvailable {
+            let tokens = registry.refreshSevenZipCapabilities()
+            #expect(tokens.contains("7z"))
+            #expect(tokens.contains("iso"))
+        }
+
+        // Split-volume resolution (B4)
+        let s1 = try writeFile("bundle.7z.001", Data([1]))
+        let s3 = try writeFile("bundle.7z.003", Data([3]))
+        let split7z = registry.resolveSplitVolume(for: s3)
+        #expect(split7z.isSplitVolume)
+        #expect(split7z.firstVolumeURL.lastPathComponent == s1.lastPathComponent)
+        #expect(split7z.missingVolumeNames == ["bundle.7z.002"])
+
+        let p2 = try writeFile("movie.part2.rar", Data([2]))
+        let splitRar = registry.resolveSplitVolume(for: p2)
+        #expect(splitRar.isSplitVolume)
+        #expect(splitRar.firstVolumeURL.lastPathComponent == "movie.part1.rar")
+        #expect(splitRar.missingVolumeNames == ["movie.part1.rar"])
+
+        let r00 = try writeFile("old.r00", Data([0]))
+        let splitOld = registry.resolveSplitVolume(for: r00)
+        #expect(splitOld.isSplitVolume)
+        #expect(splitOld.missingVolumeNames == ["old.rar"])
+
+        let z01 = try writeFile("pack.z01", Data([0]))
+        let splitZip = registry.resolveSplitVolume(for: z01)
+        #expect(splitZip.isSplitVolume)
+        #expect(splitZip.missingVolumeNames == ["pack.zip"])
+    }
+
+    @Test("ArchiveBackend browses EPUB, 7z, ISO, encrypted 7z, and decodes GBK ZIP filenames")
+    func archiveBackendsAndGBK() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        func run(_ exe: String, _ args: [String], cwd: URL? = nil) throws {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: exe)
+            p.arguments = args
+            p.currentDirectoryURL = cwd
+            p.standardOutput = Pipe()
+            p.standardError = Pipe()
+            try p.run()
+            p.waitUntilExit()
+            if p.terminationStatus != 0 {
+                throw NSError(domain: "TestCmd", code: Int(p.terminationStatus))
+            }
+        }
+
+        // 1. Synthetic EPUB (stored mimetype + chapter)
+        let epubSrc = root.appendingPathComponent("epub_src", isDirectory: true)
+        try FileManager.default.createDirectory(at: epubSrc.appendingPathComponent("OEBPS"), withIntermediateDirectories: true)
+        try "application/epub+zip".write(to: epubSrc.appendingPathComponent("mimetype"), atomically: true, encoding: .utf8)
+        try "<html><body>Chapter 1</body></html>".write(to: epubSrc.appendingPathComponent("OEBPS/ch1.xhtml"), atomically: true, encoding: .utf8)
+        let epubURL = root.appendingPathComponent("sample.epub")
+        try run("/usr/bin/zip", ["-0", "-X", epubURL.path, "mimetype"], cwd: epubSrc)
+        try run("/usr/bin/zip", ["-r", epubURL.path, "OEBPS"], cwd: epubSrc)
+        let epubRoot = try ArchiveBackendManager.shared.listDirectory(archiveURL: epubURL, innerPath: "", showHidden: false)
+        #expect(epubRoot.contains(where: { $0.name == "mimetype" }))
+        #expect(epubRoot.contains(where: { $0.name == "OEBPS" && $0.isDirectory }))
+        let mimeData = try ArchiveBackendManager.shared.readEntryData(archiveURL: epubURL, innerPath: "mimetype")
+        #expect(String(data: mimeData, encoding: .utf8) == "application/epub+zip")
+
+        // 2. GBK-encoded Chinese filename in ZIP (UTF-8 flag 0x0800 cleared)
+        let gbEnc = CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue))
+        let chineseName = "中文测试.txt"
+        let nameBytes = chineseName.data(using: String.Encoding(rawValue: gbEnc))!
+        let filePayload = Data("gbk-ok".utf8)
+        var zip = Data()
+        func appendLE16(_ v: UInt16, to d: inout Data) { var x = v.littleEndian; withUnsafeBytes(of: &x) { d.append(contentsOf: $0) } }
+        func appendLE32(_ v: UInt32, to d: inout Data) { var x = v.littleEndian; withUnsafeBytes(of: &x) { d.append(contentsOf: $0) } }
+        // Local file header
+        appendLE32(0x04034b50, to: &zip); appendLE16(20, to: &zip); appendLE16(0, to: &zip); appendLE16(0, to: &zip)
+        appendLE16(0, to: &zip); appendLE16(0, to: &zip); appendLE32(0, to: &zip)
+        appendLE32(UInt32(filePayload.count), to: &zip); appendLE32(UInt32(filePayload.count), to: &zip)
+        appendLE16(UInt16(nameBytes.count), to: &zip); appendLE16(0, to: &zip)
+        zip.append(nameBytes); zip.append(filePayload)
+        let cdOffset = UInt32(zip.count)
+        // Central directory header
+        appendLE32(0x02014b50, to: &zip); appendLE16(20, to: &zip); appendLE16(20, to: &zip); appendLE16(0, to: &zip)
+        appendLE16(0, to: &zip); appendLE16(0, to: &zip); appendLE16(0, to: &zip); appendLE32(0, to: &zip)
+        appendLE32(UInt32(filePayload.count), to: &zip); appendLE32(UInt32(filePayload.count), to: &zip)
+        appendLE16(UInt16(nameBytes.count), to: &zip); appendLE16(0, to: &zip); appendLE16(0, to: &zip)
+        appendLE16(0, to: &zip); appendLE16(0, to: &zip); appendLE32(0, to: &zip); appendLE32(0, to: &zip)
+        zip.append(nameBytes)
+        let cdSize = UInt32(zip.count) - cdOffset
+        // EOCD
+        appendLE32(0x06054b50, to: &zip); appendLE16(0, to: &zip); appendLE16(0, to: &zip)
+        appendLE16(1, to: &zip); appendLE16(1, to: &zip); appendLE32(cdSize, to: &zip); appendLE32(cdOffset, to: &zip)
+        appendLE16(0, to: &zip)
+        let gbkZip = root.appendingPathComponent("gbk.zip")
+        try zip.write(to: gbkZip)
+        let gbkEntries = try ZipArchiveReader.shared.readEntries(from: gbkZip, forceGBK: true)
+        #expect(gbkEntries.first?.name == chineseName)
+
+        // 3. SevenZipBackend browsing + encrypted 7z + ISO browsing (when 7zz available)
+        if ArchiveCompressor.isSevenZipAvailable {
+            let srcDir = root.appendingPathComponent("arc_src", isDirectory: true)
+            try FileManager.default.createDirectory(at: srcDir.appendingPathComponent("nested"), withIntermediateDirectories: true)
+            try "nested hello".write(to: srcDir.appendingPathComponent("nested/note.txt"), atomically: true, encoding: .utf8)
+
+            let sevenZ = root.appendingPathComponent("browse.7z")
+            try ArchiveCompressor.compress(sources: [srcDir.appendingPathComponent("nested")], baseDirectory: srcDir, destination: sevenZ, format: .sevenZ, password: nil)
+            let top7z = try ArchiveBackendManager.shared.listDirectory(archiveURL: sevenZ, innerPath: "", showHidden: false)
+            #expect(top7z.contains(where: { $0.name == "nested" && $0.isDirectory }))
+            let nested7z = try ArchiveBackendManager.shared.listDirectory(archiveURL: sevenZ, innerPath: "nested", showHidden: false)
+            #expect(nested7z.contains(where: { $0.name == "note.txt" }))
+            let noteData = try ArchiveBackendManager.shared.readEntryData(archiveURL: sevenZ, innerPath: "nested/note.txt")
+            #expect(String(data: noteData, encoding: .utf8) == "nested hello")
+
+            // Header-encrypted 7z browse requires password, then unlocks cleanly
+            let enc7z = root.appendingPathComponent("locked.7z")
+            try ArchiveCompressor.compress(sources: [srcDir.appendingPathComponent("nested")], baseDirectory: srcDir, destination: enc7z, format: .sevenZ, password: "Open!7z", encryptHeaders: true)
+            do {
+                _ = try SevenZipBackend.shared.listDirectory(archiveURL: enc7z, innerPath: "", showHidden: false, password: nil, forceGBK: false)
+                Issue.record("Expected passwordRequired")
+            } catch ArchiveBackendError.passwordRequired {
+                // Expected
+            }
+            let unlocked = try SevenZipBackend.shared.listDirectory(archiveURL: enc7z, innerPath: "nested", showHidden: false, password: "Open!7z", forceGBK: false)
+            #expect(unlocked.contains(where: { $0.name == "note.txt" }))
+
+            // ISO browse without mounting
+            let isoURL = root.appendingPathComponent("disc.iso")
+            try run("/usr/bin/hdiutil", ["makehybrid", "-iso", "-joliet", "-o", isoURL.path, srcDir.path])
+            let isoEntries = try ArchiveBackendManager.shared.listDirectory(archiveURL: isoURL, innerPath: "nested", showHidden: false)
+            #expect(isoEntries.contains(where: { $0.name.lowercased() == "note.txt" }))
+        }
+    }
+
+    @Test("DmgMounter mounts read-only DMG and detaches cleanly")
+    func dmgMountAndDetach() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let src = root.appendingPathComponent("dmg_src", isDirectory: true)
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        try "hello dmg".write(to: src.appendingPathComponent("readme.txt"), atomically: true, encoding: .utf8)
+
+        let dmgURL = root.appendingPathComponent("probe.dmg")
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+        p.arguments = ["create", "-volname", "FiloUnitDMG", "-srcfolder", src.path, "-ov", "-format", "UDZO", dmgURL.path]
+        p.standardOutput = Pipe()
+        p.standardError = Pipe()
+        try p.run()
+        p.waitUntilExit()
+        #expect(p.terminationStatus == 0)
+
+        let info = try DmgMounter.shared.mount(dmgURL: dmgURL)
+        defer { try? DmgMounter.shared.detach(dmgURL: dmgURL) }
+
+        let mountedText = try String(contentsOf: info.mountPoint.appendingPathComponent("readme.txt"), encoding: .utf8)
+        #expect(mountedText == "hello dmg")
+        #expect(DmgMounter.shared.isMountedByFilo(mountPoint: info.mountPoint) != nil)
+
+        try DmgMounter.shared.detach(dmgURL: dmgURL)
+        #expect(DmgMounter.shared.isMountedByFilo(mountPoint: info.mountPoint) == nil)
+    }
+
+    @Test("ArchiveExtractor rejects path traversal, absolute paths, symlink escapes, and zip bombs")
+    func archiveExtractorSecurityGuards() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let outDir = root.appendingPathComponent("safe_out", isDirectory: true)
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        func makeTar(entryName: String, content: Data = Data("evil".utf8), typeFlag: UInt8 = 0x30, linkTarget: String = "") -> Data {
+            var header = Data(count: 512)
+            let nameData = Data(entryName.utf8.prefix(100))
+            header.replaceSubrange(0..<nameData.count, with: nameData)
+            let mode = Data("0000644\0".utf8); header.replaceSubrange(100..<108, with: mode)
+            let uid = Data("0000000\0".utf8); header.replaceSubrange(108..<116, with: uid)
+            let gid = Data("0000000\0".utf8); header.replaceSubrange(116..<124, with: gid)
+            let sizeStr = String(format: "%011o\0", typeFlag == 0x32 ? 0 : content.count)
+            header.replaceSubrange(124..<136, with: Data(sizeStr.utf8))
+            let mtime = Data("00000000000\0".utf8); header.replaceSubrange(136..<148, with: mtime)
+            header.replaceSubrange(148..<156, with: Data(repeating: 0x20, count: 8))
+            header[156] = typeFlag
+            if !linkTarget.isEmpty {
+                let linkBytes = Data(linkTarget.utf8.prefix(100))
+                header.replaceSubrange(157..<(157 + linkBytes.count), with: linkBytes)
+            }
+            header.replaceSubrange(257..<263, with: Data("ustar\0".utf8))
+            header.replaceSubrange(263..<265, with: Data("00".utf8))
+            let sum = header.reduce(0) { $0 + Int($1) }
+            let sumStr = String(format: "%06o\0 ", sum)
+            header.replaceSubrange(148..<156, with: Data(sumStr.utf8))
+
+            var tar = header
+            if typeFlag != 0x32 && !content.isEmpty {
+                tar.append(content)
+                let rem = content.count % 512
+                if rem != 0 { tar.append(Data(count: 512 - rem)) }
+            }
+            tar.append(Data(count: 1024)) // end-of-archive blocks
+            return tar
+        }
+
+        // 1. Path traversal `../../etc/passwd`
+        let travTar = root.appendingPathComponent("trav.tar")
+        try makeTar(entryName: "../../etc/passwd").write(to: travTar)
+        do {
+            _ = try ArchiveExtractor.extract(archiveURL: travTar, to: outDir, wrapInSubfolder: false)
+            Issue.record("Expected unsafeEntryPath for traversal")
+        } catch ArchiveExtractError.unsafeEntryPath {
+            // Expected
+        }
+
+        // 2. Absolute path `/tmp/evil.txt`
+        let absTar = root.appendingPathComponent("abs.tar")
+        try makeTar(entryName: "/tmp/evil.txt").write(to: absTar)
+        do {
+            _ = try ArchiveExtractor.extract(archiveURL: absTar, to: outDir, wrapInSubfolder: false)
+            Issue.record("Expected unsafeEntryPath for absolute path")
+        } catch ArchiveExtractError.unsafeEntryPath {
+            // Expected
+        }
+
+        // 3. Symlink escape `evil_link -> /etc/hosts`
+        let symTar = root.appendingPathComponent("sym.tar")
+        try makeTar(entryName: "evil_link", typeFlag: 0x32, linkTarget: "/etc/hosts").write(to: symTar)
+        do {
+            _ = try ArchiveExtractor.extract(archiveURL: symTar, to: outDir, wrapInSubfolder: false)
+            Issue.record("Expected unsafeSymlinkEscape")
+        } catch ArchiveExtractError.unsafeSymlinkEscape {
+            // Expected
+        }
+
+        // 4. Zip bomb (64 MB all zeros compressed to tiny archive, ratio > 1000:1)
+        if ArchiveCompressor.isSevenZipAvailable {
+            let zeroFile = root.appendingPathComponent("zeros.bin")
+            let oneMB = Data(count: 1024 * 1024)
+            FileManager.default.createFile(atPath: zeroFile.path, contents: nil)
+            let h = try FileHandle(forWritingTo: zeroFile)
+            for _ in 0..<64 { try h.write(contentsOf: oneMB) }
+            try h.close()
+
+            let bombZip = root.appendingPathComponent("bomb.7z")
+            try ArchiveCompressor.compress(sources: [zeroFile], baseDirectory: root, destination: bombZip, format: .sevenZ, level: .ultra, password: nil)
+            do {
+                _ = try ArchiveExtractor.extract(archiveURL: bombZip, to: outDir, wrapInSubfolder: true)
+                Issue.record("Expected zipBombSuspected")
+            } catch ArchiveExtractError.zipBombSuspected {
+                // Expected
+            }
         }
     }
 }

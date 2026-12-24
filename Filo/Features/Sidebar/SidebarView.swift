@@ -8,6 +8,18 @@ struct SidebarVolumeItem: Identifiable, Hashable {
     let name: String
     let url: URL
     let isRemovable: Bool
+    let isNetwork: Bool
+    let canEject: Bool
+
+    var systemImage: String {
+        if isNetwork {
+            return "externaldrive.connected.to.line.below"
+        }
+        if isRemovable || canEject {
+            return "externaldrive"
+        }
+        return "internaldrive"
+    }
 }
 
 @MainActor
@@ -35,21 +47,35 @@ final class SidebarVolumesObserver: ObservableObject {
     }
 
     func refresh() {
-        let keys: [URLResourceKey] = [.volumeNameKey, .volumeIsRemovableKey, .volumeIsEjectableKey, .volumeIsInternalKey]
+        let keys: [URLResourceKey] = [
+            .volumeNameKey,
+            .volumeIsRemovableKey,
+            .volumeIsEjectableKey,
+            .volumeIsInternalKey,
+            .volumeIsLocalKey,
+            .volumeIsRootFileSystemKey
+        ]
         let urls = FileManager.default.mountedVolumeURLs(
             includingResourceValuesForKeys: keys,
             options: [.skipHiddenVolumes]
         ) ?? [URL(fileURLWithPath: "/")]
 
         volumes = urls.map { url in
-            let vals = try? url.resourceValues(forKeys: Set(keys))
-            let name = vals?.volumeName ?? FileManager.default.displayName(atPath: url.path)
-            let removable = (vals?.volumeIsRemovable ?? false) || (vals?.volumeIsEjectable ?? false)
+            let cleanURL = url.standardizedFileURL
+            let vals = try? cleanURL.resourceValues(forKeys: Set(keys))
+            let name = vals?.volumeName ?? FileManager.default.displayName(atPath: cleanURL.path)
+            let isRoot = (vals?.volumeIsRootFileSystem ?? false) || cleanURL.path == "/"
+            let isRemovable = (vals?.volumeIsRemovable ?? false) || (vals?.volumeIsEjectable ?? false)
+            let isNetwork = (vals?.volumeIsLocal == false)
+            let isNonInternal = (vals?.volumeIsInternal == false)
+            let canEject = !isRoot && (isRemovable || isNetwork || isNonInternal)
             return SidebarVolumeItem(
-                id: url.standardizedFileURL.path,
+                id: cleanURL.path,
                 name: name,
-                url: url.standardizedFileURL,
-                isRemovable: removable
+                url: cleanURL,
+                isRemovable: isRemovable,
+                isNetwork: isNetwork,
+                canEject: canEject
             )
         }
     }
@@ -105,10 +131,24 @@ struct SidebarView: View {
     let onFavoritesChanged: (String) -> Void
 
     @State private var hoveredDropTarget: String?
+    @State private var hoveredFavoriteID: String?
+    @State private var draggingFavoriteID: String?
+    @State private var dragStartIndex: Int?
+    @State private var dragTargetIndex: Int?
+    @State private var dragTranslationY: CGFloat = 0
+    @State private var settlingFavoriteID: String?
+    @State private var settlingOffsetY: CGFloat = 0
     @State private var isFavoriteAddTargeted = false
     @State private var showingFavoritesPopover = false
     @State private var showingSaveWorkspaceSheet = false
     @State private var newWorkspaceName = ""
+
+    @Environment(\.controlActiveState) private var controlActiveState
+
+    private static let favoriteRowHeight: CGFloat = 28
+    private static let favoriteRowSpacing: CGFloat = 2
+    private static let favoriteRowPitch: CGFloat = favoriteRowHeight + favoriteRowSpacing
+    private static let magneticSpring = Animation.spring(duration: 0.28, bounce: 0.24)
 
     private var trashURL: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash").standardizedFileURL
@@ -167,21 +207,10 @@ struct SidebarView: View {
     var body: some View {
         List(selection: selectionBinding) {
             Section {
-                ForEach(favoriteItems) { fav in
-                    sidebarRow(
-                        title: fav.title,
-                        systemImage: fav.systemImage,
-                        url: fav.url,
-                        location: .directory(fav.url)
-                    )
-                }
-                .onMove { source, destination in
-                    settings.moveFavorites(
-                        visiblePaths: favoriteItems.map(\.url.path),
-                        fromOffsets: source,
-                        toOffset: destination
-                    )
-                }
+                favoritesCardStack
+                    .listRowInsets(EdgeInsets(top: 1, leading: 0, bottom: 1, trailing: 0))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
 
                 // Dedicated drop zone to add any folder straight into Favorites
                 HStack(spacing: 6) {
@@ -411,17 +440,19 @@ struct SidebarView: View {
                     HStack(spacing: 6) {
                         Label(
                             volume.name,
-                            systemImage: volume.isRemovable ? "externaldrive" : "internaldrive"
+                            systemImage: volume.systemImage
                         )
                         .lineLimit(1)
                         Spacer(minLength: 4)
-                        if volume.isRemovable {
+                        if volume.canEject {
                             Button {
-                                try? NSWorkspace.shared.unmountAndEjectDevice(at: volume.url)
+                                ejectVolume(volume)
                             } label: {
-                                Image(systemName: "eject")
+                                Image(systemName: "eject.fill")
                                     .font(.system(size: 10))
                                     .foregroundStyle(.secondary)
+                                    .frame(width: 20, height: 20)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .help("推出 \(volume.name)")
@@ -438,6 +469,12 @@ struct SidebarView: View {
                         }
                         Button("在访达中显示") {
                             FileOperations.revealInFinder([volume.url])
+                        }
+                        if volume.canEject {
+                            Divider()
+                            Button("推出“\(volume.name)”") {
+                                ejectVolume(volume)
+                            }
                         }
                     }
                 }
@@ -557,34 +594,239 @@ struct SidebarView: View {
     }
 
     @ViewBuilder
-    private func sidebarRow(
-        title: String,
-        systemImage: String,
-        url: URL,
-        location: BrowserLocation
+    private var favoritesCardStack: some View {
+        let items = favoriteItems
+        let count = items.count
+        let totalHeight = count == 0
+            ? 0
+            : CGFloat(count) * Self.favoriteRowHeight + CGFloat(max(0, count - 1)) * Self.favoriteRowSpacing
+        let maxY = CGFloat(max(0, count - 1)) * Self.favoriteRowPitch
+        let isKeyWindow = controlActiveState == .key
+
+        ZStack(alignment: .topLeading) {
+            // Magnetic drop slot indicator while dragging a favorite card.
+            if draggingFavoriteID != nil, let target = dragTargetIndex {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.accentColor.opacity(0.10))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(
+                                Color.accentColor.opacity(0.38),
+                                style: StrokeStyle(lineWidth: 1, dash: [4, 3])
+                            )
+                    )
+                    .frame(maxWidth: .infinity)
+                    .frame(height: Self.favoriteRowHeight)
+                    .offset(y: CGFloat(target) * Self.favoriteRowPitch)
+                    .animation(Self.magneticSpring, value: target)
+                    .transition(.opacity)
+            }
+
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, fav in
+                let isDragging = draggingFavoriteID == fav.id
+                let isSettling = settlingFavoriteID == fav.id
+                let isSelected = selectionBinding.wrappedValue == .directory(fav.url)
+                let isHovered = hoveredFavoriteID == fav.id && draggingFavoriteID == nil
+                let visualY: CGFloat = {
+                    if isDragging, let start = dragStartIndex {
+                        let rawY = min(max(-4, CGFloat(start) * Self.favoriteRowPitch + dragTranslationY), maxY + 4)
+                        let snappedSlot = min(max(0, Int((rawY / Self.favoriteRowPitch).rounded())), max(0, count - 1))
+                        let slotY = CGFloat(snappedSlot) * Self.favoriteRowPitch
+                        return rawY + (slotY - rawY) * 0.24
+                    }
+                    let slot = displacedFavoriteSlot(for: index)
+                    let base = CGFloat(slot) * Self.favoriteRowPitch
+                    return isSettling ? base + settlingOffsetY : base
+                }()
+
+                favoriteCardRow(
+                    fav: fav,
+                    isSelected: isSelected,
+                    isKeyWindow: isKeyWindow,
+                    isHovered: isHovered,
+                    isDragging: isDragging,
+                    isSettling: isSettling
+                )
+                .offset(y: visualY)
+                .zIndex(isDragging ? 100 : (isSettling ? 50 : 1))
+                .onHover { hovering in
+                    if hovering {
+                        hoveredFavoriteID = fav.id
+                    } else if hoveredFavoriteID == fav.id {
+                        hoveredFavoriteID = nil
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: totalHeight, alignment: .topLeading)
+        .overlay {
+            if count > 0 {
+                FavoritesDragOverlay(
+                    itemCount: count,
+                    rowPitch: Self.favoriteRowPitch,
+                    onClick: { idx in
+                        guard idx >= 0 && idx < items.count else { return }
+                        selectionBinding.wrappedValue = .directory(items[idx].url)
+                    },
+                    onDragBegan: { idx in
+                        guard count > 1, idx >= 0 && idx < items.count else { return }
+                        draggingFavoriteID = items[idx].id
+                        dragStartIndex = idx
+                        dragTargetIndex = idx
+                        dragTranslationY = 0
+                        hoveredFavoriteID = nil
+                    },
+                    onDragChanged: { dy in
+                        guard let start = dragStartIndex, draggingFavoriteID != nil else { return }
+                        dragTranslationY = dy
+                        let rawY = min(max(-4, CGFloat(start) * Self.favoriteRowPitch + dy), maxY + 4)
+                        let nextTarget = min(max(0, Int((rawY / Self.favoriteRowPitch).rounded())), max(0, count - 1))
+                        if dragTargetIndex != nextTarget {
+                            withAnimation(Self.magneticSpring) {
+                                dragTargetIndex = nextTarget
+                            }
+                        }
+                    },
+                    onDragEnded: { dy in
+                        guard let favID = draggingFavoriteID,
+                              let start = dragStartIndex,
+                              let target = dragTargetIndex else {
+                            resetFavoriteDragState()
+                            return
+                        }
+                        let rawY = min(max(-4, CGFloat(start) * Self.favoriteRowPitch + dy), maxY + 4)
+                        let snappedY = CGFloat(target) * Self.favoriteRowPitch
+                        let releaseY = rawY + (snappedY - rawY) * 0.24
+                        let residual = releaseY - snappedY
+                        let visiblePaths = items.map(\.url.path)
+
+                        var instant = Transaction()
+                        instant.disablesAnimations = true
+                        withTransaction(instant) {
+                            if start != target {
+                                let toOffset = target > start ? target + 1 : target
+                                settings.moveFavorites(
+                                    visiblePaths: visiblePaths,
+                                    fromOffsets: IndexSet(integer: start),
+                                    toOffset: toOffset
+                                )
+                            }
+                            settlingFavoriteID = favID
+                            settlingOffsetY = residual
+                            draggingFavoriteID = nil
+                            dragStartIndex = nil
+                            dragTargetIndex = nil
+                            dragTranslationY = 0
+                        }
+                        DispatchQueue.main.async {
+                            withAnimation(Self.magneticSpring) {
+                                if settlingFavoriteID == favID {
+                                    settlingOffsetY = 0
+                                    settlingFavoriteID = nil
+                                }
+                            }
+                        }
+                    }
+                )
+            }
+        }
+        .onChange(of: items.map(\.id)) { _, ids in
+            if let draggingFavoriteID, !ids.contains(draggingFavoriteID) {
+                resetFavoriteDragState()
+            }
+        }
+    }
+
+    private func displacedFavoriteSlot(for index: Int) -> Int {
+        guard let start = dragStartIndex, let target = dragTargetIndex else {
+            return index
+        }
+        if target > start, index > start, index <= target {
+            return index - 1
+        }
+        if target < start, index >= target, index < start {
+            return index + 1
+        }
+        return index
+    }
+
+    private func resetFavoriteDragState() {
+        draggingFavoriteID = nil
+        dragStartIndex = nil
+        dragTargetIndex = nil
+        dragTranslationY = 0
+    }
+
+    @ViewBuilder
+    private func favoriteCardRow(
+        fav: SidebarFavoriteItem,
+        isSelected: Bool,
+        isKeyWindow: Bool,
+        isHovered: Bool,
+        isDragging: Bool,
+        isSettling: Bool
     ) -> some View {
-        Label(title, systemImage: systemImage)
-            .lineLimit(1)
-            .tag(location)
-            .modifier(DropTargetHighlight(isTargeted: hoveredDropTarget == url.path))
-            .onDrop(of: [.fileURL], isTargeted: dropTargetBinding(for: url.path)) { providers in
-                handleDrop(providers: providers, to: url)
+        let iconColor: Color = (isSelected && isKeyWindow) ? .white : .accentColor
+        let textColor: Color = (isSelected && isKeyWindow) ? .white : .primary
+        let location = BrowserLocation.directory(fav.url)
+
+        HStack(spacing: 8) {
+            Image(systemName: fav.systemImage)
+                .font(.system(size: 13.5, weight: .regular))
+                .foregroundStyle(iconColor)
+                .frame(width: 18, alignment: .center)
+            Text(fav.title)
+                .font(.system(size: 13))
+                .foregroundStyle(textColor)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+        }
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: Self.favoriteRowHeight)
+        .background {
+            if isDragging || isSettling {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(.thinMaterial)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Color.accentColor.opacity(isDragging ? 0.55 : 0.25), lineWidth: 0.9)
+                    )
+            } else if isSelected {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(isKeyWindow ? Color.accentColor : Color.primary.opacity(0.11))
+            } else if isHovered {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.primary.opacity(0.05))
             }
-            .contextMenu {
-                Button("在新标签页中打开") {
-                    onOpenInNewTab(location)
-                }
-                Button("在访达中显示") {
-                    FileOperations.revealInFinder([url])
-                }
-                Button("拷贝路径") {
-                    FileClipboard.shared.copyText(url.path)
-                }
-                Divider()
-                Button("从个人收藏中移除", role: .destructive) {
-                    settings.removeFavorite(path: url.path)
-                }
+        }
+        .scaleEffect(isDragging ? 1.03 : 1.0)
+        .shadow(
+            color: Color.black.opacity(isDragging ? 0.22 : (isSettling ? 0.10 : 0)),
+            radius: isDragging ? 9 : 4,
+            y: isDragging ? 4 : 1.5
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .modifier(DropTargetHighlight(isTargeted: hoveredDropTarget == fav.url.path))
+        .onDrop(of: [.fileURL], isTargeted: dropTargetBinding(for: fav.url.path)) { providers in
+            handleDrop(providers: providers, to: fav.url)
+        }
+        .contextMenu {
+            Button("在新标签页中打开") {
+                onOpenInNewTab(location)
             }
+            Button("在访达中显示") {
+                FileOperations.revealInFinder([fav.url])
+            }
+            Button("拷贝路径") {
+                FileClipboard.shared.copyText(fav.url.path)
+            }
+            Divider()
+            Button("从个人收藏中移除", role: .destructive) {
+                settings.removeFavorite(path: fav.url.path)
+            }
+        }
     }
 
     @ViewBuilder
@@ -653,6 +895,45 @@ struct SidebarView: View {
         )
     }
 
+    private func ejectVolume(_ volume: SidebarVolumeItem) {
+        let volumePath = volume.url.standardizedFileURL.path
+        let homeURL = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL
+
+        // Move any tab viewing this volume back home so directory watchers/handles are released before unmount.
+        for tab in tabManager.tabs {
+            if let dir = tab.location.directoryURL?.standardizedFileURL {
+                if dir.path == volumePath || dir.path.hasPrefix(volumePath + "/") {
+                    tab.navigate(to: .directory(homeURL))
+                }
+            }
+        }
+
+        let targetURL = volume.url
+        let volumeName = volume.name
+        Task {
+            let result = await Task.detached(priority: .userInitiated) { () -> Result<Void, Error> in
+                do {
+                    if DmgMounter.shared.isMountedByFilo(mountPoint: targetURL) != nil {
+                        try DmgMounter.shared.detach(mountPoint: targetURL)
+                    } else {
+                        try NSWorkspace.shared.unmountAndEjectDevice(at: targetURL)
+                    }
+                    return .success(())
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+
+            switch result {
+            case .success:
+                volumesObserver.refresh()
+                onFavoritesChanged("已推出「\(volumeName)」")
+            case .failure(let error):
+                onFavoritesChanged("无法推出「\(volumeName)」：\(error.localizedDescription)")
+            }
+        }
+    }
+
     private func handleDrop(providers: [NSItemProvider], to destination: URL) -> Bool {
         let shouldCopy = NSEvent.modifierFlags.contains(.option)
         loadFileURLs(from: providers) { urls in
@@ -710,5 +991,102 @@ func loadFileURLs(from providers: [NSItemProvider], completion: @escaping @Senda
 
     group.notify(queue: .main) {
         completion(collected)
+    }
+}
+
+/// AppKit event-tracking overlay so vertical magnetic card dragging works smoothly inside SwiftUI `List(.sidebar)`
+/// without AppKit's `NSTableView` intercepting `mouseDown` / `leftMouseDragged`.
+/// Hover, right-click context menus, and external `.fileURL` drops pass straight through to the SwiftUI cards below.
+private struct FavoritesDragOverlay: NSViewRepresentable {
+    let itemCount: Int
+    let rowPitch: CGFloat
+    let onClick: (Int) -> Void
+    let onDragBegan: (Int) -> Void
+    let onDragChanged: (CGFloat) -> Void
+    let onDragEnded: (CGFloat) -> Void
+
+    func makeNSView(context: Context) -> DragTrackingView {
+        let view = DragTrackingView()
+        updateCallbacks(on: view)
+        return view
+    }
+
+    func updateNSView(_ nsView: DragTrackingView, context: Context) {
+        updateCallbacks(on: nsView)
+    }
+
+    private func updateCallbacks(on view: DragTrackingView) {
+        view.itemCount = itemCount
+        view.rowPitch = rowPitch
+        view.onClick = onClick
+        view.onDragBegan = onDragBegan
+        view.onDragChanged = onDragChanged
+        view.onDragEnded = onDragEnded
+    }
+
+    final class DragTrackingView: NSView {
+        var itemCount: Int = 0
+        var rowPitch: CGFloat = 30
+        var onClick: ((Int) -> Void)?
+        var onDragBegan: ((Int) -> Void)?
+        var onDragChanged: ((CGFloat) -> Void)?
+        var onDragEnded: ((CGFloat) -> Void)?
+
+        override var isFlipped: Bool { true }
+
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard let event = NSApp.currentEvent,
+                  event.type == .leftMouseDown,
+                  !event.modifierFlags.contains(.control),
+                  let superview else {
+                return nil
+            }
+            let local = convert(point, from: superview)
+            guard bounds.contains(local), rowPitch > 0 else { return nil }
+            let index = Int(floor(local.y / rowPitch))
+            guard index >= 0 && index < itemCount else { return nil }
+            return self
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            guard let window, rowPitch > 0 else { return }
+            let startPoint = convert(event.locationInWindow, from: nil)
+            let startIndex = Int(floor(startPoint.y / rowPitch))
+            guard startIndex >= 0 && startIndex < itemCount else { return }
+
+            var didDrag = false
+            window.trackEvents(
+                matching: [.leftMouseDragged, .leftMouseUp],
+                timeout: NSEvent.foreverDuration,
+                mode: .eventTracking
+            ) { [weak self] nextEvent, stop in
+                guard let self, let nextEvent else {
+                    stop.pointee = true
+                    return
+                }
+                let currentPoint = self.convert(nextEvent.locationInWindow, from: nil)
+                let dy = currentPoint.y - startPoint.y
+
+                if nextEvent.type == .leftMouseUp {
+                    if didDrag {
+                        self.onDragEnded?(dy)
+                    } else {
+                        self.onClick?(startIndex)
+                    }
+                    stop.pointee = true
+                    return
+                }
+
+                if !didDrag && abs(dy) >= 4 {
+                    didDrag = true
+                    self.onDragBegan?(startIndex)
+                }
+                if didDrag {
+                    self.onDragChanged?(dy)
+                }
+            }
+        }
     }
 }

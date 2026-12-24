@@ -17,7 +17,9 @@ private enum LoadedPreviewContent {
     case text(String, isMarkdown: Bool, isTruncated: Bool)
     case media(URL)
     case quickLookView(URL)
-    case archiveSummary(ZipSummary)
+    case archiveSummary(ArchiveSummary, otaPayload: PayloadManifest?)
+    case dmgPreview
+    case payloadSummary(PayloadManifest, sourceURL: URL)
     case folderSummary(childCount: Int, sampleNames: [String])
     case thumbnail(NSImage)
     case encryptedArchive
@@ -90,7 +92,7 @@ struct PreviewInspectorView: View {
                 return .archive(archiveURL: info.archiveURL, innerPath: info.innerPath)
             }
         }
-        if item.isBrowseableZip, let url = item.url {
+        if item.isBrowseableArchive && !item.isDmg, let url = item.url {
             return .archive(archiveURL: url, innerPath: "")
         }
         return nil
@@ -121,7 +123,7 @@ struct PreviewInspectorView: View {
                         Button {
                             actions.openItems([item])
                         } label: {
-                            Label(item.isBrowseableZip ? "浏览" : "进入", systemImage: item.isBrowseableZip ? "doc.zipper" : "arrow.right.circle")
+                            Label(item.isBrowseableArchive ? "浏览" : "进入", systemImage: item.isBrowseableArchive ? "doc.zipper" : "arrow.right.circle")
                                 .frame(maxWidth: .infinity)
                         }
                         .controlSize(.small)
@@ -156,6 +158,39 @@ struct PreviewInspectorView: View {
             }
             .padding(12)
 
+            if case .archiveSummary(_, let otaPayload?) = loadedContent, let zipURL = item.url {
+                HStack(spacing: 8) {
+                    Image(systemName: "cpu")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Android OTA · \(otaPayload.partitions.count) 个分区")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("解包总计 \(FileFormatting.formatUnsignedSize(otaPayload.totalExtractedSize))")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 4)
+                    Button("解析 Payload…") {
+                        actions.openPayloadParser(zipURL)
+                    }
+                    .controlSize(.small)
+                    .filoGlassButton(prominent: true)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.accentColor.opacity(0.10))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Color.accentColor.opacity(0.28), lineWidth: 0.7)
+                )
+                .padding(.horizontal, 10)
+                .padding(.bottom, 8)
+            }
+
             // Interactive embedded child browser occupying remaining height
             InspectorChildrenBrowser(
                 rootLocation: rootLocation,
@@ -182,7 +217,7 @@ struct PreviewInspectorView: View {
     }
 
     private func containerSubtitle(item: FileItem) -> String {
-        if case .archiveSummary(let summary) = loadedContent {
+        if case .archiveSummary(let summary, _) = loadedContent {
             var text = "\(summary.fileCount) 个文件 · \(summary.directoryCount) 个文件夹"
             if summary.hasEncryptedEntries {
                 text += " · 含加密"
@@ -254,9 +289,16 @@ struct PreviewInspectorView: View {
                         if case .pdf(_, let count) = loadedContent {
                             metadataRow("页数", "\(count) 页")
                         }
-                        if case .archiveSummary(let summary) = loadedContent {
+                        if case .archiveSummary(let summary, _) = loadedContent {
                             metadataRow("包含内容", "\(summary.fileCount) 个文件，\(summary.directoryCount) 个文件夹")
                             metadataRow("解压后", FileFormatting.formatUnsignedSize(summary.totalUncompressedSize))
+                        } else if case .payloadSummary(let manifest, _) = loadedContent {
+                            metadataRow("分区数量", "\(manifest.partitions.count) 个" + (manifest.isIncremental ? "（含增量）" : ""))
+                            metadataRow("解包总大小", FileFormatting.formatUnsignedSize(manifest.totalExtractedSize))
+                            metadataRow("块大小", FileFormatting.formatUnsignedSize(manifest.blockSize))
+                            if let patch = manifest.securityPatchLevel {
+                                metadataRow("安全补丁", patch)
+                            }
                         } else if let info = item.archiveInfo, !item.isDirectory {
                             metadataRow("压缩后", FileFormatting.formatUnsignedSize(info.compressedSize))
                         }
@@ -397,7 +439,7 @@ struct PreviewInspectorView: View {
         case .media(let mediaURL):
             AVPlayerPreviewView(url: mediaURL)
 
-        case .archiveSummary(let summary):
+        case .archiveSummary(let summary, let otaPayload):
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 10) {
                     Image(nsImage: item.icon(size: 40))
@@ -417,6 +459,12 @@ struct PreviewInspectorView: View {
                     Label("包含加密条目", systemImage: "lock.fill")
                         .font(.system(size: 10.5))
                         .foregroundStyle(.orange)
+                }
+
+                if let otaPayload {
+                    Label("检测到 Android OTA Payload（\(otaPayload.partitions.count) 个分区）", systemImage: "cpu")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(Color.accentColor)
                 }
 
                 Divider()
@@ -439,11 +487,19 @@ struct PreviewInspectorView: View {
 
                 if let url = item.url {
                     HStack(spacing: 8) {
-                        Button("在标签页中浏览") {
-                            actions.openInNewTab(.archive(archiveURL: url, innerPath: ""))
+                        if otaPayload != nil {
+                            Button("解析 Payload…") {
+                                actions.openPayloadParser(url)
+                            }
+                            .controlSize(.small)
+                            .filoGlassButton(prominent: true)
+                        } else {
+                            Button("在标签页中浏览") {
+                                actions.openInNewTab(.archive(archiveURL: url, innerPath: ""))
+                            }
+                            .controlSize(.small)
+                            .filoGlassButton(prominent: true)
                         }
-                        .controlSize(.small)
-                        .filoGlassButton(prominent: true)
 
                         Button("就地进入") {
                             actions.openItems([item])
@@ -452,6 +508,96 @@ struct PreviewInspectorView: View {
                         .filoGlassButton()
                     }
                 }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+
+        case .dmgPreview:
+            VStack(spacing: 10) {
+                Image(systemName: "externaldrive")
+                    .font(.system(size: 38, weight: .light))
+                    .foregroundStyle(Color.accentColor)
+                Text("DMG 磁盘映像")
+                    .font(.system(size: 13, weight: .semibold))
+                Text("点击挂载并只读浏览内部文件，退出 Filo 时自动卸载")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 220)
+                Button {
+                    actions.openItems([item])
+                } label: {
+                    Label("挂载并浏览", systemImage: "externaldrive.badge.plus")
+                }
+                .controlSize(.small)
+                .filoGlassButton(prominent: true)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+        case .payloadSummary(let manifest, let sourceURL):
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    Image(systemName: "cpu")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 38, height: 38)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Color.accentColor.opacity(0.14))
+                        )
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Android OTA Payload (v\(manifest.version))")
+                            .font(.system(size: 12.5, weight: .semibold))
+                        Text("\(manifest.partitions.count) 个分区 · 总计 \(FileFormatting.formatUnsignedSize(manifest.totalExtractedSize))")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+
+                Divider()
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(manifest.partitions.prefix(24)) { part in
+                            HStack(spacing: 6) {
+                                Text("\(part.name).img")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .lineLimit(1)
+                                if let tag = part.compressionTags.first {
+                                    Text(part.isIncrementalOnly ? "增量" : tag)
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .foregroundStyle(part.isIncrementalOnly ? .orange : Color.accentColor)
+                                        .padding(.horizontal, 4)
+                                        .padding(.vertical, 0.5)
+                                        .background(
+                                            Capsule().fill((part.isIncrementalOnly ? Color.orange : Color.accentColor).opacity(0.14))
+                                        )
+                                }
+                                Spacer(minLength: 4)
+                                Text(FileFormatting.formatUnsignedSize(part.size))
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                            }
+                        }
+                        if manifest.partitions.count > 24 {
+                            Text("以及另外 \(manifest.partitions.count - 24) 个分区…")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                Button {
+                    actions.openPayloadParser(sourceURL)
+                } label: {
+                    Label("解析并提取镜像…", systemImage: "cpu")
+                        .frame(maxWidth: .infinity)
+                }
+                .controlSize(.small)
+                .filoGlassButton(prominent: true)
             }
             .padding(12)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -517,14 +663,25 @@ struct PreviewInspectorView: View {
         FiloGlassContainer(spacing: 6) {
             VStack(spacing: 6) {
                 HStack(spacing: 6) {
-                    Button {
-                        actions.openItems([item])
-                    } label: {
-                        Label(item.isBrowseableZip ? "浏览" : "打开", systemImage: item.isBrowseableZip ? "doc.zipper" : "arrow.up.forward.app")
-                            .frame(maxWidth: .infinity)
+                    if case .payloadSummary(_, let sourceURL) = loadedContent {
+                        Button {
+                            actions.openPayloadParser(sourceURL)
+                        } label: {
+                            Label("解析 Payload", systemImage: "cpu")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .controlSize(.small)
+                        .filoGlassButton(prominent: true)
+                    } else {
+                        Button {
+                            actions.openItems([item])
+                        } label: {
+                            Label(item.isDmg ? "挂载浏览" : (item.isBrowseableArchive ? "浏览" : "打开"), systemImage: item.isDmg ? "externaldrive" : (item.isBrowseableArchive ? "doc.zipper" : "arrow.up.forward.app"))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .controlSize(.small)
+                        .filoGlassButton(prominent: true)
                     }
-                    .controlSize(.small)
-                    .filoGlassButton(prominent: true)
 
                     if item.url != nil {
                         Button {
@@ -699,7 +856,7 @@ struct PreviewInspectorView: View {
         }
     }
 
-    private func compressionRatioText(_ summary: ZipSummary) -> String {
+    private func compressionRatioText(_ summary: ArchiveSummary) -> String {
         guard summary.totalUncompressedSize > 0 else { return "—" }
         let ratio = (1.0 - Double(summary.totalCompressedSize) / Double(summary.totalUncompressedSize)) * 100
         return String(format: "%.0f%%", max(0, ratio))
@@ -731,7 +888,7 @@ private enum PreviewLoader {
             return await loadDiskItem(item: item, url: url)
         case .archiveEntry(let archiveURL, let innerPath, _, _, let isEncrypted):
             if item.isDirectory {
-                let children = (try? ZipArchiveReader.shared.listDirectory(
+                let children = (try? ArchiveBackendManager.shared.listDirectory(
                     archiveURL: archiveURL,
                     innerPath: innerPath,
                     showHidden: false
@@ -753,11 +910,30 @@ private enum PreviewLoader {
             }.value
         }
 
-        if item.isBrowseableZip {
+        if item.isDmg {
+            return .dmgPreview
+        }
+
+        if item.isBrowseableArchive {
             return await Task.detached(priority: .userInitiated) {
                 do {
-                    let summary = try ZipArchiveReader.shared.summary(from: url)
-                    return .archiveSummary(summary)
+                    let summary = try ArchiveBackendManager.shared.summary(from: url)
+                    var otaPayload: PayloadManifest?
+                    if item.isBrowseableZip && PayloadParser.findPayloadEntryInZip(archiveURL: url) != nil {
+                        otaPayload = try? PayloadParser.inspect(url: url)
+                    }
+                    return .archiveSummary(summary, otaPayload: otaPayload)
+                } catch {
+                    return .error(error.localizedDescription)
+                }
+            }.value
+        }
+
+        if item.isPayloadFileOnDisk() {
+            return await Task.detached(priority: .userInitiated) {
+                do {
+                    let manifest = try PayloadParser.inspect(url: url)
+                    return .payloadSummary(manifest, sourceURL: url)
                 } catch {
                     return .error(error.localizedDescription)
                 }
@@ -842,12 +1018,22 @@ private enum PreviewLoader {
     }
 
     private static func loadArchiveEntry(item: FileItem, archiveURL: URL, innerPath: String) async -> LoadedPreviewContent {
+        if item.isPayloadBinName {
+            return await Task.detached(priority: .userInitiated) {
+                do {
+                    let manifest = try PayloadParser.inspect(url: archiveURL)
+                    return .payloadSummary(manifest, sourceURL: archiveURL)
+                } catch {
+                    return .error(error.localizedDescription)
+                }
+            }.value
+        }
         let ut = item.contentType
         if item.pathExtension == "html" || item.pathExtension == "htm" || item.pathExtension == "svg" {
             let isSVG = item.pathExtension == "svg"
             return await Task.detached(priority: .userInitiated) {
                 do {
-                    let data = try ZipArchiveReader.shared.readEntryData(
+                    let data = try ArchiveBackendManager.shared.readEntryData(
                         archiveURL: archiveURL,
                         innerPath: innerPath,
                         maxBytes: maxTextBytes * 2
@@ -862,7 +1048,7 @@ private enum PreviewLoader {
         if ut?.conforms(to: .image) == true {
             return await Task.detached(priority: .userInitiated) {
                 do {
-                    let data = try ZipArchiveReader.shared.readEntryData(archiveURL: archiveURL, innerPath: innerPath)
+                    let data = try ArchiveBackendManager.shared.readEntryData(archiveURL: archiveURL, innerPath: innerPath)
                     guard let image = NSImage(data: data) else {
                         return .error("无法解码压缩包中的图片")
                     }
@@ -878,7 +1064,7 @@ private enum PreviewLoader {
         if ut?.conforms(to: .pdf) == true || item.pathExtension == "pdf" {
             return await Task.detached(priority: .userInitiated) {
                 do {
-                    let data = try ZipArchiveReader.shared.readEntryData(archiveURL: archiveURL, innerPath: innerPath)
+                    let data = try ArchiveBackendManager.shared.readEntryData(archiveURL: archiveURL, innerPath: innerPath)
                     guard let doc = PDFDocument(data: data) else {
                         return .error("无法解析压缩包中的 PDF")
                     }
@@ -892,7 +1078,7 @@ private enum PreviewLoader {
         if isTextLike(item: item) {
             return await Task.detached(priority: .userInitiated) {
                 do {
-                    let data = try ZipArchiveReader.shared.readEntryData(
+                    let data = try ArchiveBackendManager.shared.readEntryData(
                         archiveURL: archiveURL,
                         innerPath: innerPath,
                         maxBytes: maxTextBytes + 1

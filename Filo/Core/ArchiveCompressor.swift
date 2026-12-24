@@ -41,13 +41,31 @@ public enum ArchiveFormat: String, CaseIterable, Identifiable, Sendable {
         self == .sevenZ || self == .wim
     }
 
-    /// Strips any known archive extension (including multi-part `.tar.gz`, `.tar.xz`, `.tar.bz2`).
+    /// Strips any known archive extension (including multi-part `.tar.gz`, `.tar.xz`, `.tar.bz2`, `.tar.zst`, `.cpio.*`, `.partN.rar`, `.7z.001`).
     public static func strippingArchiveExtension(from fileName: String) -> String {
         let lower = fileName.lowercased()
-        for ext in [".tar.gz", ".tar.xz", ".tar.bz2", ".tgz", ".tbz2", ".txz", ".7z", ".zip", ".tar", ".wim"] {
-            if lower.hasSuffix(ext) {
-                return String(fileName.dropLast(ext.count))
-            }
+        if let regex = try? NSRegularExpression(pattern: #"\.part\d+\.rar$"#, options: .caseInsensitive),
+           let match = regex.firstMatch(in: fileName, range: NSRange(fileName.startIndex..., in: fileName)),
+           let range = Range(match.range, in: fileName) {
+            return String(fileName[..<range.lowerBound])
+        }
+        if let regex = try? NSRegularExpression(pattern: #"\.7z\.\d{3}$"#, options: .caseInsensitive),
+           let match = regex.firstMatch(in: fileName, range: NSRange(fileName.startIndex..., in: fileName)),
+           let range = Range(match.range, in: fileName) {
+            return String(fileName[..<range.lowerBound])
+        }
+        let suffixes = [
+            ".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst",
+            ".cpio.gz", ".cpio.xz",
+            ".tgz", ".tbz2", ".tbz", ".txz", ".tzst",
+            ".7z", ".zip", ".rar", ".tar", ".wim",
+            ".iso", ".dmg", ".img", ".vhd", ".vhdx", ".vmdk", ".qcow2", ".vdi", ".sparseimage",
+            ".epub", ".cbz", ".cb7", ".cbr", ".cbt",
+            ".deb", ".udeb", ".rpm", ".pkg", ".xip", ".cab", ".msi", ".lzh", ".lha", ".arj", ".chm",
+            ".zst", ".lzma", ".gz", ".bz2", ".xz", ".z", ".cpio", ".pmd"
+        ]
+        for ext in suffixes where lower.hasSuffix(ext) {
+            return String(fileName.dropLast(ext.count))
         }
         return fileName
     }

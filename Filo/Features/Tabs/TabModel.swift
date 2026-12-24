@@ -26,6 +26,9 @@ public final class BrowserTab: ObservableObject, Identifiable {
     @Published public var isSearching: Bool = false
     @Published public var isLoading: Bool = false
     @Published public var errorMessage: String?
+    @Published public var archiveNeedsPassword: Bool = false
+    @Published public var archivePasswordHint: String?
+    @Published public var archiveForceGBK: Bool = false
     @Published public var selectedItemIDs: Set<String> = []
     @Published public var searchQuery: String = ""
     @Published public var searchScope: SearchScope = .currentFolder
@@ -150,6 +153,8 @@ public final class BrowserTab: ObservableObject, Identifiable {
 
         switch currentLocation {
         case .directory(let url):
+            archiveNeedsPassword = false
+            archivePasswordHint = nil
             directoryMonitor?.watch(url: url)
             isLoading = true
             let scopeToken = scopeManager?.beginAccess(to: [url])
@@ -184,12 +189,13 @@ public final class BrowserTab: ObservableObject, Identifiable {
             directoryMonitor?.stop()
             isLoading = true
             availableCapacityBytes = nil
+            archiveForceGBK = ArchiveBackendManager.shared.isForceGBK(for: archiveURL)
             let scopeToken = scopeManager?.beginAccess(to: [archiveURL])
             loadTask = Task { [weak self] in
                 let result: Result<[FileItem], Error> = await Task.detached(priority: .userInitiated) {
                     defer { scopeToken?.endAccess() }
                     do {
-                        let list = try ZipArchiveReader.shared.listDirectory(
+                        let list = try ArchiveBackendManager.shared.listDirectory(
                             archiveURL: archiveURL,
                             innerPath: innerPath,
                             showHidden: showHidden
@@ -208,9 +214,23 @@ public final class BrowserTab: ObservableObject, Identifiable {
                     let validIDs = Set(loaded.map(\.id))
                     self.selectedItemIDs = previousSelection.intersection(validIDs)
                     self.errorMessage = nil
+                    self.archiveNeedsPassword = false
+                    self.archivePasswordHint = nil
                 case .failure(let error):
                     self.items = []
-                    self.errorMessage = error.localizedDescription
+                    if case ArchiveBackendError.passwordRequired = error {
+                        self.archiveNeedsPassword = true
+                        self.archivePasswordHint = nil
+                        self.errorMessage = nil
+                    } else if case ArchiveBackendError.wrongPassword = error {
+                        self.archiveNeedsPassword = true
+                        self.archivePasswordHint = "密码不正确，请重新输入"
+                        self.errorMessage = nil
+                    } else {
+                        self.archiveNeedsPassword = false
+                        self.archivePasswordHint = nil
+                        self.errorMessage = error.localizedDescription
+                    }
                 }
             }
 
@@ -329,6 +349,20 @@ public final class BrowserTab: ObservableObject, Identifiable {
             guard !Task.isCancelled, let self else { return }
             self.isSearching = false
         }
+    }
+
+    public func unlockArchive(password: String) {
+        guard case .archive(let archiveURL, _) = location else { return }
+        ArchiveBackendManager.shared.setSessionPassword(password, for: archiveURL)
+        reload(preservingSelection: false)
+    }
+
+    public func toggleArchiveGBK() {
+        guard case .archive(let archiveURL, _) = location else { return }
+        let next = !ArchiveBackendManager.shared.isForceGBK(for: archiveURL)
+        ArchiveBackendManager.shared.setForceGBK(next, for: archiveURL)
+        archiveForceGBK = next
+        reload(preservingSelection: false)
     }
 
     public func stopMonitoring() {

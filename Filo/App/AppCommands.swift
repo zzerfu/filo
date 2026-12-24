@@ -248,6 +248,7 @@ struct AppCommands: Commands {
             Button("批量重命名…") { postTool("batchRename") }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
             Button("压缩…") { postTool("compress") }
+            Button("解析 payload.bin…") { postTool("payloadParser") }
 
             Divider()
 

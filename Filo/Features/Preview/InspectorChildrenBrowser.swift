@@ -420,7 +420,7 @@ private struct InspectorOutlineRepresentable: NSViewRepresentable {
                 case .directory(let url):
                     raw = (try? FileOperations.listDirectory(url: url, showHidden: false)) ?? []
                 case .archive(let archiveURL, let innerPath):
-                    raw = (try? ZipArchiveReader.shared.listDirectory(
+                    raw = (try? ArchiveBackendManager.shared.listDirectory(
                         archiveURL: archiveURL,
                         innerPath: innerPath,
                         showHidden: false
@@ -629,7 +629,7 @@ private struct InspectorOutlineRepresentable: NSViewRepresentable {
                 return
             }
             do {
-                try ZipArchiveReader.shared.extractEntry(
+                try ArchiveBackendManager.shared.extractEntry(
                     archiveURL: info.archiveURL,
                     innerPath: info.innerPath,
                     to: url

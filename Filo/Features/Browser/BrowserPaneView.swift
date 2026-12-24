@@ -14,13 +14,19 @@ struct BrowserPaneView: View {
     let onRequestAuthorizeFolder: () -> Void
 
     @State private var isEditingAddress = false
+    @State private var archivePasswordInput = ""
 
     private var paneViewMode: ViewMode {
         tab.viewModeOverride ?? settings.viewMode
     }
 
+    private var mountedDmgInfo: MountedDmgInfo? {
+        guard case .directory(let url) = tab.location else { return nil }
+        return DmgMounter.shared.isMountedByFilo(mountPoint: url)
+    }
+
     private var showsBanner: Bool {
-        tab.isSearchActive || tab.location.isArchive
+        tab.isSearchActive || tab.location.isArchive || mountedDmgInfo != nil
     }
 
     private var splitHeaderHeight: CGFloat {
@@ -42,7 +48,9 @@ struct BrowserPaneView: View {
         ZStack {
             // Main full-bleed canvas (scrolls cleanly beneath floating Liquid Glass chrome)
             Group {
-                if let errorMessage = tab.errorMessage {
+                if tab.archiveNeedsPassword, case .archive(let archiveURL, _) = tab.location {
+                    archivePasswordStateView(archiveURL: archiveURL)
+                } else if let errorMessage = tab.errorMessage {
                     errorStateView(message: errorMessage)
                 } else if tab.isLoading && tab.displayedItems.isEmpty && !tab.isSearchActive {
                     ProgressView("正在加载…")
@@ -97,6 +105,8 @@ struct BrowserPaneView: View {
                         searchScopeBanner
                     } else if case .archive(let archiveURL, _) = tab.location {
                         archiveBanner(archiveURL: archiveURL)
+                    } else if let dmg = mountedDmgInfo {
+                        dmgBanner(info: dmg)
                     }
                     Spacer()
                 }
@@ -326,17 +336,24 @@ struct BrowserPaneView: View {
     }
 
     private func archiveBanner(archiveURL: URL) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "doc.zipper")
+        let label = ArchiveFormatRegistry.shared.descriptor(forFileName: archiveURL.lastPathComponent)?.displayName ?? "归档"
+        return HStack(spacing: 8) {
+            Image(systemName: ArchiveFormatRegistry.shared.descriptor(forFileName: archiveURL.lastPathComponent)?.sfSymbol ?? "doc.zipper")
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(.orange)
             Text("正在就地浏览：\(archiveURL.lastPathComponent)")
                 .font(.system(size: 11.5, weight: .semibold))
                 .lineLimit(1)
-            Text("未解压 · 只读")
+            Text("\(label) · 只读")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
             Spacer()
+            Button(tab.archiveForceGBK ? "已用 GBK 解码" : "GBK 解码") {
+                tab.toggleArchiveGBK()
+            }
+            .controlSize(.small)
+            .filoGlassButton(prominent: tab.archiveForceGBK)
+            .help("当 Windows 打包的中文文件名乱码时切换 GB18030 解码")
             Button("访达显示") {
                 FileOperations.revealInFinder([archiveURL])
             }
@@ -351,6 +368,80 @@ struct BrowserPaneView: View {
         .padding(.horizontal, 12)
         .frame(height: DesignTokens.toolbarBannerHeight + 4)
         .filoGlassCapsule(interactive: true, tint: .orange)
+    }
+
+    private func dmgBanner(info: MountedDmgInfo) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "externaldrive")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+            Text("已只读挂载 DMG：\(info.dmgURL.lastPathComponent)")
+                .font(.system(size: 11.5, weight: .semibold))
+                .lineLimit(1)
+            Spacer()
+            Button("访达显示") {
+                FileOperations.revealInFinder([info.dmgURL])
+            }
+            .controlSize(.small)
+            .filoGlassButton()
+            Button("推出并关闭") {
+                let backDir = info.dmgURL.deletingLastPathComponent()
+                tab.navigate(to: .directory(backDir))
+                Task.detached(priority: .userInitiated) {
+                    try? DmgMounter.shared.detach(dmgURL: info.dmgURL)
+                }
+            }
+            .controlSize(.small)
+            .filoGlassButton(prominent: true)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: DesignTokens.toolbarBannerHeight + 4)
+        .filoGlassCapsule(interactive: true, tint: .accentColor)
+    }
+
+    private func archivePasswordStateView(archiveURL: URL) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: "lock.doc")
+                .font(.system(size: 36, weight: .light))
+                .foregroundStyle(.orange)
+            Text("此归档已加密")
+                .font(.system(size: 14, weight: .semibold))
+            Text(tab.archivePasswordHint ?? "请输入密码以浏览「\(archiveURL.lastPathComponent)」内容")
+                .font(.system(size: 12))
+                .foregroundStyle(tab.archivePasswordHint != nil ? .red : .secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 320)
+
+            SecureField("输入密码", text: $archivePasswordInput)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 240)
+                .onSubmit {
+                    let pwd = archivePasswordInput
+                    guard !pwd.isEmpty else { return }
+                    archivePasswordInput = ""
+                    tab.unlockArchive(password: pwd)
+                }
+
+            HStack(spacing: 8) {
+                Button("返回目录") {
+                    archivePasswordInput = ""
+                    tab.navigate(to: .directory(archiveURL.deletingLastPathComponent()))
+                }
+                .filoGlassButton()
+                Button("解锁浏览") {
+                    let pwd = archivePasswordInput
+                    guard !pwd.isEmpty else { return }
+                    archivePasswordInput = ""
+                    tab.unlockArchive(password: pwd)
+                }
+                .disabled(archivePasswordInput.isEmpty)
+                .filoGlassButton(prominent: true)
+            }
+        }
+        .padding(26)
+        .filoGlassRounded(cornerRadius: 20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(DesignTokens.contentBackground)
     }
 
     private var emptyStateView: some View {

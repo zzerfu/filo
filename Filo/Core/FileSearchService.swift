@@ -121,47 +121,13 @@ public enum FileSearchService {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
 
-        let entries = try ZipArchiveReader.shared.readEntries(from: archiveURL)
-        let prefix = BrowserLocation.normalizedArchivePath(innerRoot)
-        let prefixWithSlash = prefix.isEmpty ? "" : prefix + "/"
-
-        var results: [FileItem] = []
-        for entry in entries {
-            if Task.isCancelled || results.count >= maxResults { break }
-            if !prefixWithSlash.isEmpty && !entry.path.hasPrefix(prefixWithSlash) {
-                continue
-            }
-            if !showHidden && (entry.path.hasPrefix("__MACOSX/") || entry.name.hasPrefix(".")) {
-                continue
-            }
-            if matches(name: entry.name, path: entry.path, query: trimmed) {
-                let parent = (entry.path as NSString).deletingLastPathComponent
-                let ext = (entry.name as NSString).pathExtension.lowercased()
-                let kind = entry.isDirectory ? "文件夹" : (ext.isEmpty ? "文稿" : "\(ext.uppercased()) 文件")
-                results.append(FileItem(
-                    id: "zip:\(archiveURL.standardizedFileURL.path)::\(entry.path)",
-                    source: .archiveEntry(
-                        archiveURL: archiveURL.standardizedFileURL,
-                        innerPath: entry.path,
-                        compressedSize: entry.compressedSize,
-                        uncompressedSize: entry.uncompressedSize,
-                        isEncrypted: entry.isEncrypted
-                    ),
-                    name: entry.name,
-                    displayName: entry.name,
-                    isDirectory: entry.isDirectory,
-                    isHidden: entry.name.hasPrefix("."),
-                    fileSize: entry.isDirectory ? nil : Int64(min(entry.uncompressedSize, UInt64(Int64.max))),
-                    modificationDate: entry.modificationDate,
-                    creationDate: entry.modificationDate,
-                    kindDescription: kind,
-                    contentTypeIdentifier: nil,
-                    tagNames: [],
-                    parentPath: parent.isEmpty ? archiveURL.lastPathComponent : parent
-                ))
-            }
-        }
-        return results
+        return try ArchiveBackendManager.shared.searchEntries(
+            archiveURL: archiveURL,
+            innerRoot: innerRoot,
+            query: trimmed,
+            showHidden: showHidden,
+            maxResults: maxResults
+        )
     }
 
     public static func searchByTag(

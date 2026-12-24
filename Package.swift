@@ -18,7 +18,9 @@ let package = Package(
                 .linkedFramework("AppKit"),
                 .linkedFramework("UniformTypeIdentifiers"),
                 .linkedFramework("PDFKit"),
-                .linkedLibrary("z")
+                .linkedLibrary("compression"),
+                .linkedLibrary("z"),
+                .linkedLibrary("bz2")
             ]
         ),
         .executableTarget(

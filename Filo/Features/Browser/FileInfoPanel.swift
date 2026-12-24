@@ -10,7 +10,7 @@ struct FileInfoPanel: View {
 
     @State private var editedName: String = ""
     @State private var childCount: Int?
-    @State private var zipSummary: ZipSummary?
+    @State private var archiveSummary: ArchiveSummary?
     @State private var permissions: String = "--"
 
     var body: some View {
@@ -50,10 +50,10 @@ struct FileInfoPanel: View {
                 Section("通用") {
                     infoRow("种类", item.kindDescription)
                     infoRow("位置", item.parentPath, monospaced: false)
-                    if let zipSummary {
-                        infoRow("压缩包内容", "\(zipSummary.fileCount) 个文件，\(zipSummary.directoryCount) 个文件夹")
-                        infoRow("解压后大小", FileFormatting.formatUnsignedSize(zipSummary.totalUncompressedSize))
-                        infoRow("压缩后大小", FileFormatting.formatUnsignedSize(zipSummary.totalCompressedSize))
+                    if let archiveSummary {
+                        infoRow("归档内容", "\(archiveSummary.fileCount) 个文件，\(archiveSummary.directoryCount) 个文件夹")
+                        infoRow("解压后大小", FileFormatting.formatUnsignedSize(archiveSummary.totalUncompressedSize))
+                        infoRow("压缩后大小", FileFormatting.formatUnsignedSize(archiveSummary.totalCompressedSize))
                     } else if let info = item.archiveInfo, !item.isDirectory {
                         infoRow("解压后大小", FileFormatting.formatUnsignedSize(info.uncompressedSize))
                         infoRow("压缩后大小", FileFormatting.formatUnsignedSize(info.compressedSize))
@@ -148,8 +148,8 @@ struct FileInfoPanel: View {
     }
 
     private var sizeSubtitle: String {
-        if let zipSummary {
-            return "\(zipSummary.fileCount) 个文件 · \(FileFormatting.formatUnsignedSize(zipSummary.totalCompressedSize))"
+        if let archiveSummary {
+            return "\(archiveSummary.fileCount) 个文件 · \(FileFormatting.formatUnsignedSize(archiveSummary.totalCompressedSize))"
         }
         if item.isNavigableFolder, let childCount {
             return "\(childCount) 项 · 文件夹"
@@ -180,11 +180,11 @@ struct FileInfoPanel: View {
                     self.childCount = count
                 }
             }
-        } else if item.isBrowseableZip {
+        } else if item.isBrowseableArchive && !item.isDmg {
             Task.detached {
-                let summary = try? ZipArchiveReader.shared.summary(from: url)
+                let summary = try? ArchiveBackendManager.shared.summary(from: url)
                 await MainActor.run {
-                    self.zipSummary = summary
+                    self.archiveSummary = summary
                 }
             }
         }

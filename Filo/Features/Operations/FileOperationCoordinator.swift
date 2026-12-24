@@ -68,6 +68,7 @@ final class FileOperationCoordinator: ObservableObject {
     @Published private(set) var activeOperations: [FileOperationProgress] = []
     @Published var alertMessage: String?
     @Published var statusToast: String?
+    var onOpenPayloadParser: ((URL?) -> Void)?
 
     private let tabManager: TabManager
     private let scopeManager: SecurityScopeManager
@@ -516,16 +517,39 @@ final class FileOperationCoordinator: ObservableObject {
                 }
                 return
             }
-            if first.isBrowseableZip, let url = first.url {
-                let defaultAppURL = NSWorkspace.shared.urlForApplication(toOpen: url)
-                let bundleID = defaultAppURL.flatMap { Bundle(url: $0)?.bundleIdentifier }
-                // Only take over browsing inside Filo when no default app is set or the default is Finder (or Filo itself).
-                if bundleID == nil || bundleID == "com.apple.finder" || bundleID == Bundle.main.bundleIdentifier {
-                    tab.navigate(to: .archive(archiveURL: url, innerPath: ""))
-                } else {
-                    FileOperations.openItem(url)
-                }
+            if first.isPayloadFileOnDisk(), let url = first.url {
+                onOpenPayloadParser?(url)
                 return
+            }
+            if let info = first.archiveInfo, first.isPayloadBinName {
+                onOpenPayloadParser?(info.archiveURL)
+                return
+            }
+            if let url = first.url {
+                let cap = ArchiveFormatRegistry.shared.capability(for: url)
+                if cap.isDmg {
+                    mountAndBrowseDmg(url, in: tab)
+                    return
+                }
+                if cap.isPayload {
+                    onOpenPayloadParser?(url)
+                    return
+                }
+                if cap.canBrowse {
+                    if cap.isDiskImage {
+                        tab.navigate(to: .archive(archiveURL: url, innerPath: ""))
+                        return
+                    }
+                    let defaultAppURL = NSWorkspace.shared.urlForApplication(toOpen: url)
+                    let bundleID = defaultAppURL.flatMap { Bundle(url: $0)?.bundleIdentifier }
+                    // Only take over browsing inside Filo when no default app is set or the default is Finder (or Filo itself).
+                    if bundleID == nil || bundleID == "com.apple.finder" || bundleID == Bundle.main.bundleIdentifier {
+                        tab.navigate(to: .archive(archiveURL: url, innerPath: ""))
+                    } else {
+                        FileOperations.openItem(url)
+                    }
+                    return
+                }
             }
         }
 
@@ -995,43 +1019,99 @@ final class FileOperationCoordinator: ObservableObject {
         )
     }
 
+    func mountAndBrowseDmg(_ dmgURL: URL, in tab: BrowserTab, password: String? = nil) {
+        let cleanURL = dmgURL.standardizedFileURL
+        startBackgroundOperation(
+            title: "正在挂载 DMG",
+            total: 1,
+            scopeURLs: [cleanURL],
+            work: { onProgress in
+                onProgress(0, 1, cleanURL.lastPathComponent)
+                let info = try DmgMounter.shared.mount(dmgURL: cleanURL, password: password)
+                onProgress(1, 1, info.mountPoint.lastPathComponent)
+                return info
+            },
+            onSuccess: { info in
+                tab.navigate(to: .directory(info.mountPoint))
+                self.showToast("已只读挂载「\(info.mountPoint.lastPathComponent)」")
+            },
+            onFailure: { error in
+                switch error {
+                case DmgMountError.passwordRequired:
+                    if let pwd = self.promptArchivePassword(archiveName: cleanURL.lastPathComponent) {
+                        self.mountAndBrowseDmg(cleanURL, in: tab, password: pwd)
+                    }
+                case DmgMountError.wrongPassword:
+                    if let pwd = self.promptArchivePassword(archiveName: cleanURL.lastPathComponent, errorHint: "密码不正确，请重新输入") {
+                        self.mountAndBrowseDmg(cleanURL, in: tab, password: pwd)
+                    }
+                case is CancellationError:
+                    self.showToast("已取消挂载")
+                default:
+                    self.alertMessage = error.localizedDescription
+                }
+            }
+        )
+    }
+
     private func performArchiveExtraction(
         archiveURL: URL,
         destinationDirectory: URL,
         wrapInSubfolder: Bool,
-        password: String?
+        password: String?,
+        allowLargeOrHighRatio: Bool = false
     ) {
+        let forceGBK = ArchiveBackendManager.shared.isForceGBK(for: archiveURL)
         startBackgroundOperation(
             title: "正在解压",
             total: 1,
             scopeURLs: [archiveURL, destinationDirectory],
             work: { onProgress in
                 onProgress(0, 1, archiveURL.lastPathComponent)
-                let outputDir = try ArchiveExtractor.extract(
+                let outcome = try ArchiveExtractor.extractDetailed(
                     archiveURL: archiveURL,
                     to: destinationDirectory,
                     wrapInSubfolder: wrapInSubfolder,
-                    password: password
+                    password: password,
+                    allowLargeOrHighRatio: allowLargeOrHighRatio,
+                    forceGBK: forceGBK
                 )
                 onProgress(1, 1, archiveURL.lastPathComponent)
-                return outputDir
+                return outcome
             },
-            onSuccess: { outputDir in
-                LocalFileIndex.shared.upsert(urls: [outputDir])
+            onSuccess: { outcome in
+                let toIndex = outcome.createdURLs.isEmpty ? [outcome.outputDirectory] : outcome.createdURLs
+                LocalFileIndex.shared.upsert(urls: toIndex)
                 self.tabManager.reloadTabs(affectedDirectories: [destinationDirectory])
                 self.showToast(wrapInSubfolder
-                    ? "已解压到「\(outputDir.lastPathComponent)」"
+                    ? "已解压到「\(outcome.outputDirectory.lastPathComponent)」"
                     : "已解压「\(archiveURL.lastPathComponent)」")
             },
             onFailure: { error in
                 switch error {
                 case ArchiveExtractError.passwordRequired:
                     if let pwd = self.promptArchivePassword(archiveName: archiveURL.lastPathComponent) {
-                        self.performArchiveExtraction(archiveURL: archiveURL, destinationDirectory: destinationDirectory, wrapInSubfolder: wrapInSubfolder, password: pwd)
+                        self.performArchiveExtraction(archiveURL: archiveURL, destinationDirectory: destinationDirectory, wrapInSubfolder: wrapInSubfolder, password: pwd, allowLargeOrHighRatio: allowLargeOrHighRatio)
                     }
                 case ArchiveExtractError.wrongPassword:
                     if let pwd = self.promptArchivePassword(archiveName: archiveURL.lastPathComponent, errorHint: "密码不正确，请重新输入") {
-                        self.performArchiveExtraction(archiveURL: archiveURL, destinationDirectory: destinationDirectory, wrapInSubfolder: wrapInSubfolder, password: pwd)
+                        self.performArchiveExtraction(archiveURL: archiveURL, destinationDirectory: destinationDirectory, wrapInSubfolder: wrapInSubfolder, password: pwd, allowLargeOrHighRatio: allowLargeOrHighRatio)
+                    }
+                case ArchiveExtractError.zipBombSuspected(let compressed, let uncompressed, let count, let ratio):
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = "检测到高压缩比归档（可能是解压炸弹）"
+                    alert.informativeText = "压缩包「\(archiveURL.lastPathComponent)」声明从 \(FileFormatting.formatUnsignedSize(compressed)) 解压至 \(FileFormatting.formatUnsignedSize(uncompressed))（压缩比约 \(String(format: "%.0f:1", ratio))，共 \(count) 项）。\n确认要继续解压吗？"
+                    alert.addButton(withTitle: "取消（推荐）")
+                    alert.addButton(withTitle: "仍要解压")
+                    if alert.runModal() == .alertSecondButtonReturn {
+                        self.performArchiveExtraction(
+                            archiveURL: archiveURL,
+                            destinationDirectory: destinationDirectory,
+                            wrapInSubfolder: wrapInSubfolder,
+                            password: password,
+                            allowLargeOrHighRatio: true
+                        )
                     }
                 case is CancellationError:
                     self.showToast("已取消解压")
@@ -1060,24 +1140,28 @@ final class FileOperationCoordinator: ObservableObject {
 
     func extractArchiveEntry(_ item: FileItem) {
         guard let info = item.archiveInfo, !item.isDirectory else { return }
-        if info.isEncrypted {
-            alertMessage = "「\(item.displayName)」已加密，当前版本暂不支持导出。"
-            return
+        var pwd = ArchiveBackendManager.shared.sessionPassword(for: info.archiveURL)
+        if info.isEncrypted && (pwd?.isEmpty != false) {
+            guard let entered = promptArchivePassword(archiveName: info.archiveURL.lastPathComponent) else { return }
+            ArchiveBackendManager.shared.setSessionPassword(entered, for: info.archiveURL)
+            pwd = entered
         }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = item.name
         panel.prompt = "导出"
         guard panel.runModal() == .OK, let destURL = panel.url else { return }
         let scopeToken = scopeManager.beginAccess(to: [info.archiveURL, destURL.deletingLastPathComponent()])
+        let finalPassword = pwd
 
         Task { [weak self] in
             do {
                 try await Task.detached(priority: .userInitiated) {
                     defer { scopeToken.endAccess() }
-                    try ZipArchiveReader.shared.extractEntry(
+                    try ArchiveBackendManager.shared.extractEntry(
                         archiveURL: info.archiveURL,
                         innerPath: info.innerPath,
-                        to: destURL
+                        to: destURL,
+                        password: finalPassword
                     )
                 }.value
                 LocalFileIndex.shared.upsert(urls: [destURL])

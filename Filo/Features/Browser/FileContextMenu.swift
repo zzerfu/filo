@@ -127,21 +127,39 @@ final class FileContextMenuBuilder: NSObject {
                         } else if let info = single.archiveInfo {
                             addItem(menu, title: "在新标签页中打开", action: #selector(handleOpenInNewTab(_:)), representedObject: BrowserLocation.archive(archiveURL: info.archiveURL, innerPath: info.innerPath))
                         }
-                    } else if single.isBrowseableZip, let url = single.url {
-                        addItem(menu, title: "在 Filo 中浏览压缩包", action: #selector(handleOpenInNewTab(_:)), representedObject: BrowserLocation.archive(archiveURL: url, innerPath: ""))
-                        addItem(menu, title: "使用默认应用打开", action: #selector(handleOpen))
+                    } else if let url = single.url {
+                        let cap = ArchiveFormatRegistry.shared.capability(for: url)
+                        if cap.isDmg {
+                            addItem(menu, title: "挂载并浏览", action: #selector(handleOpen))
+                            addItem(menu, title: "使用默认应用打开", action: #selector(handleOpenWithDefaultApp))
+                        } else if cap.isDiskImage && cap.canBrowse {
+                            addItem(menu, title: "在 Filo 中浏览镜像", action: #selector(handleOpenInNewTab(_:)), representedObject: BrowserLocation.archive(archiveURL: url, innerPath: ""))
+                            addItem(menu, title: "使用默认应用打开", action: #selector(handleOpenWithDefaultApp))
+                            if cap.canExtract {
+                                addItem(menu, title: "提取镜像内容…", action: #selector(handleExtractArchive))
+                            }
+                        } else if cap.canBrowse {
+                            addItem(menu, title: "在 Filo 中浏览归档", action: #selector(handleOpenInNewTab(_:)), representedObject: BrowserLocation.archive(archiveURL: url, innerPath: ""))
+                            addItem(menu, title: "使用默认应用打开", action: #selector(handleOpenWithDefaultApp))
+                            if cap.canExtract {
+                                addItem(menu, title: "解压…", action: #selector(handleExtractArchive))
+                                addItem(menu, title: "快速解压", action: #selector(handleQuickExtractArchive))
+                            }
+                        } else {
+                            addItem(menu, title: "打开", action: #selector(handleOpen))
+                            if cap.canExtract {
+                                addItem(menu, title: "解压…", action: #selector(handleExtractArchive))
+                                addItem(menu, title: "快速解压", action: #selector(handleQuickExtractArchive))
+                            }
+                        }
                     } else {
                         addItem(menu, title: single.isArchiveEntry ? "预览 / 打开副本" : "打开", action: #selector(handleOpen))
                     }
                 } else {
                     addItem(menu, title: "打开 \(items.count) 项", action: #selector(handleOpen))
                 }
-                if let single, single.isArchiveEntry && !single.isDirectory && !single.isEncryptedArchiveEntry {
+                if let single, single.isArchiveEntry && !single.isDirectory {
                     addItem(menu, title: "导出此文件…", action: #selector(handleExtractEntry))
-                }
-                if let single, single.isExtractableArchive {
-                    addItem(menu, title: "解压…", action: #selector(handleExtractArchive))
-                    addItem(menu, title: "快速解压", action: #selector(handleQuickExtractArchive))
                 }
                 needsSeparator = true
 
@@ -186,6 +204,19 @@ final class FileContextMenuBuilder: NSObject {
             case .compressArchive:
                 if allDisk {
                     addItem(menu, title: "压缩", action: #selector(handleCompressArchive))
+                }
+
+            case .parsePayload:
+                if let single {
+                    if single.isPayloadFileOnDisk() {
+                        addItem(menu, title: "解析 Payload…", action: #selector(handleParsePayload))
+                    } else if single.isBrowseableZip,
+                              let url = single.url,
+                              PayloadParser.findPayloadEntryInZip(archiveURL: url) != nil {
+                        addItem(menu, title: "解析 Payload…", action: #selector(handleParsePayload))
+                    } else if single.archiveInfo != nil, single.isPayloadBinName {
+                        addItem(menu, title: "解析 Payload…", action: #selector(handleParsePayloadArchive))
+                    }
                 }
 
             case .customFolderIcon:
@@ -265,6 +296,12 @@ final class FileContextMenuBuilder: NSObject {
     }
 
     @objc private func handleOpen() { actions.openItems(items) }
+    @objc private func handleOpenWithDefaultApp() {
+        let urls = items.compactMap(\.url)
+        for url in urls {
+            FileOperations.openItem(url)
+        }
+    }
     @objc private func handleOpenInNewTab(_ sender: NSMenuItem) {
         if let loc = sender.representedObject as? BrowserLocation {
             actions.openInNewTab(loc)
@@ -280,6 +317,8 @@ final class FileContextMenuBuilder: NSObject {
     }
     @objc private func handleBatchRename() { actions.openBatchRename(items) }
     @objc private func handleCompressArchive() { actions.openCompressArchive(items) }
+    @objc private func handleParsePayload() { actions.openPayloadParser(items.first?.url) }
+    @objc private func handleParsePayloadArchive() { actions.openPayloadParser(items.first?.archiveInfo?.archiveURL) }
     @objc private func handleExtractArchive() {
         if let single = items.first { actions.extractArchive(single) }
     }

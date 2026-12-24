@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 enum ActiveToolSheet: Identifiable {
     case batchRename([URL])
     case compressArchive([URL])
+    case payloadParser(URL?)
     case customFolderIcon(URL)
     case folderCompare(URL?, URL?)
     case desktopOrganizer
@@ -15,6 +16,7 @@ enum ActiveToolSheet: Identifiable {
         switch self {
         case .batchRename: return "batchRename"
         case .compressArchive: return "compressArchive"
+        case .payloadParser(let u): return "payloadParser:\(u?.path ?? "picker")"
         case .customFolderIcon(let u): return "customIcon:\(u.path)"
         case .folderCompare: return "folderCompare"
         case .desktopOrganizer: return "desktopOrganizer"
@@ -276,6 +278,18 @@ struct MainWindowView: View {
                 },
                 onClose: { activeToolSheet = nil }
             )
+        case .payloadParser(let url):
+            PayloadExtractorSheet(
+                initialURL: url,
+                onOpenOutputDirectory: { dir in
+                    _ = tabManager.openNewTab(at: .directory(dir), select: true)
+                },
+                onCompleted: { msg in
+                    tabManager.reloadAllTabs()
+                    fileOps.showToast(msg)
+                },
+                onClose: { activeToolSheet = nil }
+            )
         case .customFolderIcon(let folderURL):
             CustomFolderIconSheet(
                 folderURL: folderURL,
@@ -376,6 +390,9 @@ struct MainWindowView: View {
                 }
                 Button("压缩…", systemImage: "doc.zipper") {
                     openCompressTool(items: activeTab.selectedItems)
+                }
+                Button("解析 payload.bin…", systemImage: "cpu") {
+                    openPayloadParserTool(items: activeTab.selectedItems)
                 }
                 Divider()
                 Button("文件夹对比与同步…", systemImage: "arrow.left.arrow.right.square") {
@@ -576,6 +593,7 @@ struct MainWindowView: View {
             shareItems: fileOps.shareItems,
             openBatchRename: openBatchRenameTool,
             openCompressArchive: openCompressTool,
+            openPayloadParser: { activeToolSheet = .payloadParser($0) },
             extractArchive: fileOps.extractArchive,
             quickExtractArchive: fileOps.quickExtractArchive,
             openCustomFolderIcon: { item in
@@ -592,12 +610,14 @@ struct MainWindowView: View {
     }
 
     private func wireGlobalControllers() {
+        fileOps.onOpenPayloadParser = { activeToolSheet = .payloadParser($0) }
         LightningSearchPanelController.shared.onRevealInFilo = { url in
             var isDir: ObjCBool = false
             let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
             if exists && isDir.boolValue {
                 _ = tabManager.openNewTab(at: .directory(url), select: true)
-            } else if FileItem.browseableZipExtensions.contains(url.pathExtension.lowercased()) {
+            } else if ArchiveFormatRegistry.shared.isBrowseableFileName(url.lastPathComponent),
+                      ArchiveFormatRegistry.shared.descriptor(forFileName: url.lastPathComponent)?.isDmg != true {
                 _ = tabManager.openNewTab(at: .archive(archiveURL: url, innerPath: ""), select: true)
             } else {
                 let newTab = tabManager.openNewTab(at: .directory(url.deletingLastPathComponent()), select: true)
@@ -622,6 +642,7 @@ struct MainWindowView: View {
         case "lightningSearch": LightningSearchPanelController.shared.toggle()
         case "batchRename": openBatchRenameTool(items: activeTab.selectedItems)
         case "compress": openCompressTool(items: activeTab.selectedItems)
+        case "payloadParser": openPayloadParserTool(items: activeTab.selectedItems)
         case "compare": openFolderCompareTool(items: activeTab.selectedItems)
         case "folderIcon": openCustomFolderIconTool(items: activeTab.selectedItems)
         case "desktopOrganizer": presentDesktopOrganizerBubble(from: nil)
@@ -695,6 +716,24 @@ struct MainWindowView: View {
             return
         }
         activeToolSheet = .compressArchive(urls)
+    }
+
+    private func openPayloadParserTool(items: [FileItem]) {
+        if let first = items.first {
+            if first.isPayloadFileOnDisk(), let url = first.url {
+                activeToolSheet = .payloadParser(url)
+                return
+            }
+            if first.isBrowseableZip, let url = first.url, PayloadParser.findPayloadEntryInZip(archiveURL: url) != nil {
+                activeToolSheet = .payloadParser(url)
+                return
+            }
+            if let info = first.archiveInfo, first.isPayloadBinName {
+                activeToolSheet = .payloadParser(info.archiveURL)
+                return
+            }
+        }
+        activeToolSheet = .payloadParser(nil)
     }
 
     private func openCustomFolderIconTool(items: [FileItem]) {

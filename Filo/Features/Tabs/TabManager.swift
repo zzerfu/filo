@@ -180,7 +180,7 @@ public final class TabManager: ObservableObject {
 
     @discardableResult
     public func openNewTab(at location: BrowserLocation? = nil, groupID: UUID? = nil, select: Bool = true) -> BrowserTab {
-        let target = location ?? activeTab.location
+        let target = location ?? .directory(FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL)
         let tab = BrowserTab(location: target, groupID: groupID, settings: settings, scopeManager: scopeManager)
         tabs.append(tab)
         observeTab(tab)

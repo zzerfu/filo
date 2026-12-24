@@ -41,7 +41,8 @@ struct FileTableView: NSViewRepresentable {
         tableView.focusRingType = .none
         tableView.coordinator = context.coordinator
         tableView.style = .inset
-        tableView.usesAlternatingRowBackgroundColors = true
+        tableView.usesAlternatingRowBackgroundColors = false
+        tableView.backgroundColor = .controlBackgroundColor
         tableView.allowsMultipleSelection = true
         tableView.allowsEmptySelection = true
         tableView.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
@@ -211,6 +212,7 @@ struct FileTableView: NSViewRepresentable {
             }
             let rowView = FiloTableRowView()
             rowView.identifier = identifier
+            rowView.backgroundColor = .clear
             return rowView
         }
 
@@ -613,6 +615,47 @@ final class FiloNSTableView: NSTableView {
         adaptColumnsToAvailableWidth()
     }
 
+    override func setFrameSize(_ newSize: NSSize) {
+        let widthChanged = abs(newSize.width - frame.width) > 0.5
+        super.setFrameSize(newSize)
+        if widthChanged {
+            needsDisplay = true
+        }
+    }
+
+    override func drawBackground(inClipRect clipRect: NSRect) {
+        // Fill opaque base first so translucent dark-mode alternating stripes never alpha-stack
+        // or leave stranded rounded caps across partial dirty rects during column/pane resizes.
+        NSColor.controlBackgroundColor.setFill()
+        clipRect.fill()
+
+        let colors = NSColor.alternatingContentBackgroundColors
+        guard colors.count >= 2 else { return }
+        let stripeColor = colors[1]
+        let rowStride = rowHeight + intercellSpacing.height
+        guard rowStride > 0, bounds.width > 0 else { return }
+
+        let baseTop: CGFloat = numberOfRows > 0 ? rect(ofRow: 0).minY : 10.0
+        let firstRow = max(0, Int(floor((clipRect.minY - baseTop) / rowStride)))
+        let lastRow = max(firstRow, Int(ceil((clipRect.maxY - baseTop) / rowStride)))
+
+        stripeColor.setFill()
+        for row in firstRow...lastRow where row % 2 == 1 {
+            let rowRect = row < numberOfRows
+                ? rect(ofRow: row)
+                : NSRect(x: 0, y: baseTop + CGFloat(row) * rowStride, width: bounds.width, height: rowStride)
+            let stripeRect = NSRect(
+                x: 0,
+                y: rowRect.minY + 1,
+                width: bounds.width,
+                height: max(0, rowRect.height - 2)
+            )
+            guard stripeRect.intersects(clipRect) else { continue }
+            let radius = min(8.0, min(stripeRect.width, stripeRect.height) / 2.0)
+            NSBezierPath(roundedRect: stripeRect, xRadius: radius, yRadius: radius).fill()
+        }
+    }
+
     private func adaptColumnsToAvailableWidth() {
         guard let scrollView = enclosingScrollView else { return }
         let clipWidth = scrollView.contentView.bounds.width
@@ -644,6 +687,7 @@ final class FiloNSTableView: NSTableView {
             let targetNameWidth = max(nameCol.minWidth, usableWidth - visibleOthers - 18)
             if abs(nameCol.width - targetNameWidth) > 2 {
                 nameCol.width = targetNameWidth
+                needsDisplay = true
             }
         }
     }
@@ -928,6 +972,12 @@ private final class NameCellView: NSTableCellView {
 
 /// Custom table row view that renders rounded grouped selection highlights inside the inset margins.
 private final class FiloTableRowView: NSTableRowView {
+    override var isOpaque: Bool { false }
+
+    override func drawBackground(in dirtyRect: NSRect) {
+        // Alternating row stripes are drawn atomically by FiloNSTableView.drawBackground(inClipRect:).
+    }
+
     override var isSelected: Bool {
         didSet { needsDisplay = true }
     }

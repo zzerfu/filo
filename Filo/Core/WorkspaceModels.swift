@@ -138,6 +138,7 @@ public enum ContextMenuActionID: String, CaseIterable, Identifiable, Codable, Se
     case rename
     case batchRename
     case compressArchive
+    case parsePayload
     case customFolderIcon
     case compareFolders
     case addToTransit
@@ -161,6 +162,7 @@ public enum ContextMenuActionID: String, CaseIterable, Identifiable, Codable, Se
         case .rename: return "重新命名"
         case .batchRename: return "批量重命名…"
         case .compressArchive: return "压缩"
+        case .parsePayload: return "解析 Payload…"
         case .customFolderIcon: return "自定义文件夹图标…"
         case .compareFolders: return "文件夹对比同步…"
         case .addToTransit: return "发送到暂存区"

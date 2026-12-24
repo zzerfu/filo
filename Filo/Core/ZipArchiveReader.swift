@@ -19,6 +19,16 @@ public struct ZipEntry: Identifiable, Hashable, Sendable {
     }
 }
 
+public struct ZipEntryDataLocation: Sendable {
+    public let entry: ZipEntry
+    public let dataOffset: UInt64
+
+    public init(entry: ZipEntry, dataOffset: UInt64) {
+        self.entry = entry
+        self.dataOffset = dataOffset
+    }
+}
+
 public struct ZipSummary: Sendable {
     public let archiveURL: URL
     public let fileCount: Int
@@ -58,7 +68,7 @@ public enum ZipReaderError: LocalizedError {
     }
 }
 
-public final class ZipArchiveReader: @unchecked Sendable {
+public final class ZipArchiveReader: ArchiveBackend, @unchecked Sendable {
     public static let shared = ZipArchiveReader()
 
     private static let eocdSignature: UInt32 = 0x06054b50
@@ -73,6 +83,7 @@ public final class ZipArchiveReader: @unchecked Sendable {
         let path: String
         let modDate: Date?
         let fileSize: Int64?
+        let forceGBK: Bool
     }
 
     private let lock = NSLock()
@@ -80,11 +91,11 @@ public final class ZipArchiveReader: @unchecked Sendable {
 
     public init() {}
 
-    public func readEntries(from archiveURL: URL) throws -> [ZipEntry] {
+    public func readEntries(from archiveURL: URL, forceGBK: Bool = false) throws -> [ZipEntry] {
         let attrs = try? FileManager.default.attributesOfItem(atPath: archiveURL.path)
         let modDate = attrs?[.modificationDate] as? Date
         let size = (attrs?[.size] as? NSNumber)?.int64Value
-        let key = CacheKey(path: archiveURL.standardizedFileURL.path, modDate: modDate, fileSize: size)
+        let key = CacheKey(path: archiveURL.standardizedFileURL.path, modDate: modDate, fileSize: size, forceGBK: forceGBK)
 
         lock.lock()
         if let cached = entryCache[key] {
@@ -93,7 +104,7 @@ public final class ZipArchiveReader: @unchecked Sendable {
         }
         lock.unlock()
 
-        let entries = try parseCentralDirectory(archiveURL: archiveURL)
+        let entries = try parseCentralDirectory(archiveURL: archiveURL, forceGBK: forceGBK)
 
         lock.lock()
         if entryCache.count > 24 {
@@ -110,7 +121,17 @@ public final class ZipArchiveReader: @unchecked Sendable {
         innerPath: String,
         showHidden: Bool
     ) throws -> [FileItem] {
-        let entries = try readEntries(from: archiveURL)
+        try listDirectory(archiveURL: archiveURL, innerPath: innerPath, showHidden: showHidden, password: nil, forceGBK: false)
+    }
+
+    public func listDirectory(
+        archiveURL: URL,
+        innerPath: String,
+        showHidden: Bool,
+        password: String?,
+        forceGBK: Bool
+    ) throws -> [FileItem] {
+        let entries = try readEntries(from: archiveURL, forceGBK: forceGBK)
         let prefixPath = BrowserLocation.normalizedArchivePath(innerPath)
         let prefixWithSlash = prefixPath.isEmpty ? "" : prefixPath + "/"
 
@@ -202,7 +223,11 @@ public final class ZipArchiveReader: @unchecked Sendable {
     }
 
     public func summary(from archiveURL: URL) throws -> ZipSummary {
-        let entries = try readEntries(from: archiveURL)
+        try summary(from: archiveURL, forceGBK: false)
+    }
+
+    public func summary(from archiveURL: URL, forceGBK: Bool) throws -> ZipSummary {
+        let entries = try readEntries(from: archiveURL, forceGBK: forceGBK)
         let visible = entries.filter { !$0.path.hasPrefix("__MACOSX/") && $0.path != "__MACOSX" }
         var fileCount = 0
         var dirCount = 0
@@ -236,23 +261,32 @@ public final class ZipArchiveReader: @unchecked Sendable {
         )
     }
 
-    public func readEntryData(
+    public func summary(from archiveURL: URL, password: String?, forceGBK: Bool) throws -> ArchiveSummary {
+        let z = try summary(from: archiveURL, forceGBK: forceGBK)
+        let fmt = ArchiveFormatRegistry.shared.descriptor(forFileName: archiveURL.lastPathComponent)?.displayName ?? "ZIP 归档"
+        return ArchiveSummary(
+            archiveURL: z.archiveURL,
+            fileCount: z.fileCount,
+            directoryCount: z.directoryCount,
+            totalUncompressedSize: z.totalUncompressedSize,
+            totalCompressedSize: z.totalCompressedSize,
+            hasEncryptedEntries: z.hasEncryptedEntries,
+            previewNames: z.previewNames,
+            formatDisplayName: fmt
+        )
+    }
+
+    /// Locates the byte offset of an entry's payload data inside the ZIP file (past its local header).
+    public func locateEntryData(
         archiveURL: URL,
         innerPath: String,
-        maxBytes: Int? = nil
-    ) throws -> Data {
+        forceGBK: Bool = false
+    ) throws -> ZipEntryDataLocation {
         let normalized = BrowserLocation.normalizedArchivePath(innerPath)
-        let entries = try readEntries(from: archiveURL)
+        let entries = try readEntries(from: archiveURL, forceGBK: forceGBK)
         guard let entry = entries.first(where: { $0.path == normalized && !$0.isDirectory }) else {
             throw ZipReaderError.entryNotFound(normalized)
         }
-        if entry.isEncrypted {
-            throw ZipReaderError.encryptedEntry(entry.name)
-        }
-        if maxBytes == nil && entry.uncompressedSize > Self.maxPreviewMemoryBytes {
-            throw ZipReaderError.entryTooLarge(entry.uncompressedSize)
-        }
-
         guard let handle = try? FileHandle(forReadingFrom: archiveURL) else {
             throw ZipReaderError.fileNotReadable(archiveURL.path)
         }
@@ -269,7 +303,48 @@ public final class ZipArchiveReader: @unchecked Sendable {
         let nameLen = Int(localHeader.readUInt16LE(at: 26))
         let extraLen = Int(localHeader.readUInt16LE(at: 28))
         let dataOffset = entry.localHeaderOffset + 30 + UInt64(nameLen) + UInt64(extraLen)
-        try handle.seek(toOffset: dataOffset)
+        return ZipEntryDataLocation(entry: entry, dataOffset: dataOffset)
+    }
+
+    public func readEntryData(
+        archiveURL: URL,
+        innerPath: String,
+        maxBytes: Int? = nil
+    ) throws -> Data {
+        try readEntryData(archiveURL: archiveURL, innerPath: innerPath, maxBytes: maxBytes, password: nil, forceGBK: false)
+    }
+
+    public func readEntryData(
+        archiveURL: URL,
+        innerPath: String,
+        maxBytes: Int?,
+        password: String?,
+        forceGBK: Bool
+    ) throws -> Data {
+        let location = try locateEntryData(archiveURL: archiveURL, innerPath: innerPath, forceGBK: forceGBK)
+        let entry = location.entry
+        if entry.isEncrypted {
+            if let password, !password.isEmpty, ArchiveCompressor.isSevenZipAvailable {
+                return try SevenZipBackend.shared.readEntryData(
+                    archiveURL: archiveURL,
+                    innerPath: innerPath,
+                    maxBytes: maxBytes,
+                    password: password,
+                    forceGBK: forceGBK
+                )
+            }
+            throw ArchiveBackendError.passwordRequired
+        }
+        if maxBytes == nil && entry.uncompressedSize > Self.maxPreviewMemoryBytes {
+            throw ZipReaderError.entryTooLarge(entry.uncompressedSize)
+        }
+
+        guard let handle = try? FileHandle(forReadingFrom: archiveURL) else {
+            throw ZipReaderError.fileNotReadable(archiveURL.path)
+        }
+        defer { try? handle.close() }
+
+        try handle.seek(toOffset: location.dataOffset)
 
         let targetLimit = maxBytes ?? Int(min(entry.uncompressedSize, Self.maxPreviewMemoryBytes))
 
@@ -301,7 +376,17 @@ public final class ZipArchiveReader: @unchecked Sendable {
         innerPath: String,
         to destinationURL: URL
     ) throws {
-        let data = try readEntryData(archiveURL: archiveURL, innerPath: innerPath, maxBytes: nil)
+        try extractEntry(archiveURL: archiveURL, innerPath: innerPath, to: destinationURL, password: nil, forceGBK: false)
+    }
+
+    public func extractEntry(
+        archiveURL: URL,
+        innerPath: String,
+        to destinationURL: URL,
+        password: String?,
+        forceGBK: Bool
+    ) throws {
+        let data = try readEntryData(archiveURL: archiveURL, innerPath: innerPath, maxBytes: nil, password: password, forceGBK: forceGBK)
         try FileManager.default.createDirectory(
             at: destinationURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
@@ -309,9 +394,63 @@ public final class ZipArchiveReader: @unchecked Sendable {
         try data.write(to: destinationURL, options: .atomic)
     }
 
+    public func searchEntries(
+        archiveURL: URL,
+        innerRoot: String,
+        query: String,
+        showHidden: Bool,
+        maxResults: Int,
+        password: String?,
+        forceGBK: Bool
+    ) throws -> [FileItem] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let tokens = trimmed.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !tokens.isEmpty else { return [] }
+
+        let entries = try readEntries(from: archiveURL, forceGBK: forceGBK)
+        let prefix = BrowserLocation.normalizedArchivePath(innerRoot)
+        let prefixWithSlash = prefix.isEmpty ? "" : prefix + "/"
+
+        var results: [FileItem] = []
+        for entry in entries {
+            if Task.isCancelled || results.count >= maxResults { break }
+            if !prefixWithSlash.isEmpty && !entry.path.hasPrefix(prefixWithSlash) { continue }
+            if !showHidden && (entry.path.hasPrefix("__MACOSX/") || entry.name.hasPrefix(".")) { continue }
+            let haystack = "\(entry.name.lowercased()) \(entry.path.lowercased())"
+            if tokens.allSatisfy({ haystack.contains($0) }) {
+                let parent = (entry.path as NSString).deletingLastPathComponent
+                let ext = (entry.name as NSString).pathExtension.lowercased()
+                let kind = entry.isDirectory ? "文件夹" : (ArchiveFormatRegistry.shared.descriptor(forFileName: entry.name)?.displayName ?? (ext.isEmpty ? "文稿" : "\(ext.uppercased()) 文件"))
+                results.append(FileItem(
+                    id: "zip:\(archiveURL.standardizedFileURL.path)::\(entry.path)",
+                    source: .archiveEntry(
+                        archiveURL: archiveURL.standardizedFileURL,
+                        innerPath: entry.path,
+                        compressedSize: entry.compressedSize,
+                        uncompressedSize: entry.uncompressedSize,
+                        isEncrypted: entry.isEncrypted
+                    ),
+                    name: entry.name,
+                    displayName: entry.name,
+                    isDirectory: entry.isDirectory,
+                    isHidden: entry.name.hasPrefix("."),
+                    fileSize: entry.isDirectory ? nil : Int64(min(entry.uncompressedSize, UInt64(Int64.max))),
+                    modificationDate: entry.modificationDate,
+                    creationDate: entry.modificationDate,
+                    kindDescription: kind,
+                    contentTypeIdentifier: nil,
+                    tagNames: [],
+                    parentPath: parent.isEmpty ? archiveURL.lastPathComponent : parent
+                ))
+            }
+        }
+        return results
+    }
+
     // MARK: - Central Directory Parsing
 
-    private func parseCentralDirectory(archiveURL: URL) throws -> [ZipEntry] {
+    private func parseCentralDirectory(archiveURL: URL, forceGBK: Bool) throws -> [ZipEntry] {
         guard let handle = try? FileHandle(forReadingFrom: archiveURL) else {
             throw ZipReaderError.fileNotReadable(archiveURL.path)
         }
@@ -391,7 +530,7 @@ public final class ZipArchiveReader: @unchecked Sendable {
             guard nextEntry <= cdData.count else { break }
 
             let nameBytes = cdData.subdata(in: nameStart..<extraStart)
-            let rawName = Self.decodeEntryName(nameBytes, isUTF8: (flags & 0x0800) != 0)
+            let rawName = Self.decodeEntryName(nameBytes, isUTF8: (flags & 0x0800) != 0, forceGBK: forceGBK)
             let isDirectory = rawName.hasSuffix("/") || rawName.hasSuffix("\\")
 
             // Parse ZIP64 extra field (0x0001) if any 32-bit field is sentinel 0xFFFFFFFF
@@ -538,16 +677,19 @@ public final class ZipArchiveReader: @unchecked Sendable {
         return output
     }
 
-    private static func decodeEntryName(_ data: Data, isUTF8: Bool) -> String {
+    private static func decodeEntryName(_ data: Data, isUTF8: Bool, forceGBK: Bool = false) -> String {
+        let gbEncoding = CFStringConvertEncodingToNSStringEncoding(
+            CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
+        )
+        if forceGBK && !isUTF8, let str = String(data: data, encoding: String.Encoding(rawValue: gbEncoding)) {
+            return str
+        }
         if isUTF8, let str = String(data: data, encoding: .utf8) {
             return str
         }
         if let str = String(data: data, encoding: .utf8) {
             return str
         }
-        let gbEncoding = CFStringConvertEncodingToNSStringEncoding(
-            CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
-        )
         if let str = String(data: data, encoding: String.Encoding(rawValue: gbEncoding)) {
             return str
         }

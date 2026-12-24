@@ -266,8 +266,8 @@ struct EditableAddressBarView: View {
             onDismiss()
             return
         }
-        let ext = url.pathExtension.lowercased()
-        if FileItem.browseableZipExtensions.contains(ext) {
+        if ArchiveFormatRegistry.shared.isBrowseableFileName(url.lastPathComponent)
+            && !ArchiveFormatRegistry.shared.descriptor(forFileName: url.lastPathComponent)!.isDmg {
             onNavigate(.archive(archiveURL: url, innerPath: ""), nil)
             onDismiss()
             return
@@ -323,8 +323,7 @@ struct EditableAddressBarView: View {
             let full = (searchDir as NSString).appendingPathComponent(name)
             var isDir: ObjCBool = false
             if fm.fileExists(atPath: full, isDirectory: &isDir) {
-                let ext = (name as NSString).pathExtension.lowercased()
-                if isDir.boolValue || FileItem.browseableZipExtensions.contains(ext) {
+                if isDir.boolValue || ArchiveFormatRegistry.shared.isBrowseableFileName(name) {
                     matches.append(full)
                 }
             }

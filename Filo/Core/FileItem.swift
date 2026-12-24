@@ -78,10 +78,11 @@ public struct FileItem: Identifiable, Hashable, Sendable {
         )
     }
 
-    public static let browseableZipExtensions: Set<String> = ["zip", "cbz"]
-    public static let extractableArchiveExtensions: Set<String> = [
-        "zip", "cbz", "7z", "rar", "tar", "tgz", "tbz", "tbz2", "txz", "gz", "bz2", "xz", "wim", "cab", "iso", "jar", "war", "apk", "ipa"
-    ]
+    // Kept solely as the compatibility definition; callers should query `ArchiveFormatRegistry.shared` / `isBrowseableArchive`.
+    public static let browseableZipExtensions: Set<String> = ["zip", "cbz", "epub"]
+    public static var extractableArchiveExtensions: Set<String> {
+        ArchiveFormatRegistry.shared.extractableExtensions
+    }
 
     public let id: String
     public let source: Source
@@ -167,12 +168,37 @@ public struct FileItem: Identifiable, Hashable, Sendable {
 
     public var isBrowseableZip: Bool {
         guard !isDirectory else { return false }
-        return Self.browseableZipExtensions.contains(pathExtension)
+        return ArchiveFormatRegistry.shared.isZipContainerExtension(pathExtension)
+    }
+
+    public var isBrowseableArchive: Bool {
+        guard !isDirectory else { return false }
+        return ArchiveFormatRegistry.shared.isBrowseableFileName(name)
+    }
+
+    public var isDiskImage: Bool {
+        guard !isDirectory else { return false }
+        return ArchiveFormatRegistry.shared.descriptor(forFileName: name)?.isDiskImage ?? false
+    }
+
+    public var isDmg: Bool {
+        guard !isDirectory else { return false }
+        return ArchiveFormatRegistry.shared.descriptor(forFileName: name)?.isDmg ?? false
+    }
+
+    public var isPayloadBinName: Bool {
+        !isDirectory && name.lowercased() == "payload.bin"
+    }
+
+    public func isPayloadFileOnDisk() -> Bool {
+        guard !isDirectory, let url else { return false }
+        guard isPayloadBinName || pathExtension == "bin" else { return false }
+        return PayloadParser.hasCrAUMagic(at: url)
     }
 
     public var isExtractableArchive: Bool {
         guard !isDirectory, url != nil else { return false }
-        return Self.extractableArchiveExtensions.contains(pathExtension)
+        return ArchiveFormatRegistry.shared.isExtractableFileName(name)
     }
 
     public var isNavigableFolder: Bool {
@@ -256,11 +282,17 @@ public struct FileItem: Identifiable, Hashable, Sendable {
         }
 
         let contentType = values?.contentType
+        let genericKinds: Set<String> = ["文稿", "Document", "Data", "Binary File", "Unix Executable File", "磁盘映像"]
         let kind: String
-        if let localized = values?.localizedTypeDescription, !localized.isEmpty {
+        if let localized = values?.localizedTypeDescription, !localized.isEmpty,
+           !genericKinds.contains(localized) {
             kind = localized
         } else if isDirectory {
             kind = "文件夹"
+        } else if let customKind = ArchiveFormatRegistry.shared.descriptor(forFileName: name)?.displayName {
+            kind = customKind
+        } else if let localized = values?.localizedTypeDescription, !localized.isEmpty {
+            kind = localized
         } else if let desc = contentType?.localizedDescription, !desc.isEmpty {
             kind = desc
         } else {

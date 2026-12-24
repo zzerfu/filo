@@ -22,6 +22,8 @@ final class FiloAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         ArchivePreviewCache.shared.cleanup()
+        ArchiveExtractor.cleanupStagingDirectory()
+        DmgMounter.shared.detachAll()
         Task { @MainActor in
             GlobalHotKeyManager.shared.unregister()
             FloatingShelfController.shared.stop()

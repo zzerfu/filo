@@ -34,7 +34,7 @@ public enum LightningFileCategory: String, CaseIterable, Identifiable, Sendable 
         if ["png", "jpg", "jpeg", "gif", "webp", "heic", "tiff", "tif", "bmp", "svg", "ico", "raw"].contains(lower) {
             return .image
         }
-        if ["zip", "cbz", "tar", "gz", "tgz", "7z", "rar", "bz2", "xz", "dmg"].contains(lower) {
+        if ArchiveFormatRegistry.shared.isArchiveExtension(lower) {
             return .archive
         }
         if ["mp4", "mov", "mkv", "avi", "m4v", "mp3", "m4a", "wav", "flac", "aac", "ogg", "webm"].contains(lower) {
