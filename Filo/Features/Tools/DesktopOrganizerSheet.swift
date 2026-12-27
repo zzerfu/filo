@@ -58,12 +58,12 @@ struct DesktopOrganizerSheet: View {
         let others = remaining.filter { !taken.contains($0.id) }
 
         result.append(contentsOf: [
-            CategoryBin(id: "folders", title: "文件夹", icon: "folder.fill", tint: .blue, items: folders, customBinID: nil),
-            CategoryBin(id: "images", title: "图片", icon: "photo.fill", tint: .green, items: images, customBinID: nil),
-            CategoryBin(id: "docs", title: "文档与代码", icon: "doc.text.fill", tint: .orange, items: docs, customBinID: nil),
-            CategoryBin(id: "archives", title: "压缩包", icon: "doc.zipper", tint: .purple, items: archives, customBinID: nil),
-            CategoryBin(id: "media", title: "音视频", icon: "film.fill", tint: .pink, items: media, customBinID: nil),
-            CategoryBin(id: "others", title: "其他文件", icon: "square.grid.2x2.fill", tint: .gray, items: others, customBinID: nil)
+            CategoryBin(id: "folders", title: "文件夹", icon: "folder.fill", tint: FiloTheme.accent, items: folders, customBinID: nil),
+            CategoryBin(id: "images", title: "图片", icon: "photo.fill", tint: FiloTheme.statusGood, items: images, customBinID: nil),
+            CategoryBin(id: "docs", title: "文档与代码", icon: "doc.text.fill", tint: FiloTheme.statusIdle, items: docs, customBinID: nil),
+            CategoryBin(id: "archives", title: "压缩包", icon: "doc.zipper", tint: FiloTheme.accent, items: archives, customBinID: nil),
+            CategoryBin(id: "media", title: "音视频", icon: "film.fill", tint: FiloTheme.statusGood, items: media, customBinID: nil),
+            CategoryBin(id: "others", title: "其他文件", icon: "square.grid.2x2.fill", tint: FiloTheme.textTertiary, items: others, customBinID: nil)
         ])
         return result
     }
@@ -72,17 +72,17 @@ struct DesktopOrganizerSheet: View {
         VStack(spacing: 0) {
             HStack {
                 Label("桌面收纳（共 \(desktopItems.count) 项）", systemImage: "square.grid.3x3.topleft.filled")
-                    .font(.headline)
+                    .font(FiloFont.title)
                 Spacer()
                 Button("新建自定义收纳格", systemImage: "plus") {
                     newBinName = ""; newBinExts = ""; showingAddBin = true
                 }
                 .controlSize(.small)
-                .filoGlassButton()
+                .filoButton()
 
                 Button("刷新", systemImage: "arrow.clockwise") { loadDesktop() }
                     .controlSize(.small)
-                    .filoGlassButton()
+                    .filoButton()
             }
             .padding(14)
 
@@ -107,13 +107,13 @@ struct DesktopOrganizerSheet: View {
 
             HStack {
                 if let errorMessage {
-                    Text(errorMessage).font(.caption).foregroundStyle(.red)
+                    Text(errorMessage).font(FiloFont.caption).foregroundStyle(FiloTheme.statusFailed)
                 } else if !selectedIDs.isEmpty {
-                    Text("已选中 \(selectedIDs.count) 项").font(.caption).foregroundStyle(.secondary)
+                    Text("已选中 \(selectedIDs.count) 项").font(FiloFont.caption).foregroundStyle(FiloTheme.textSecondary)
                 } else {
                     Text("勾选文件后可一键收纳进新文件夹，或按分类整格收纳")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(FiloFont.caption)
+                        .foregroundStyle(FiloTheme.textSecondary)
                 }
                 Spacer()
                 if !selectedIDs.isEmpty {
@@ -121,21 +121,22 @@ struct DesktopOrganizerSheet: View {
                         let items = desktopItems.filter { selectedIDs.contains($0.id) }
                         packItemsIntoFolder(items: items, folderName: "桌面整理_\(todayString())")
                     }
-                    .filoGlassButton(prominent: true)
+                    .filoButton(prominent: true)
                 }
-                Button("关闭", action: onClose).filoGlassButton()
+                Button("关闭", action: onClose).filoButton()
             }
             .padding(12)
         }
         .frame(width: 820, height: 560)
+        .background(FiloTheme.canvas)
         .onAppear { loadDesktop() }
         .sheet(isPresented: $showingAddBin) {
             VStack(alignment: .leading, spacing: 12) {
-                Text("新建自定义收纳格").font(.headline)
+                Text("新建自定义收纳格").font(FiloFont.title)
                 TextField("收纳格名称（如：设计源文件）", text: $newBinName).textFieldStyle(.roundedBorder)
                 TextField("匹配扩展名（逗号分隔，如 psd,fig,sketch,ai）", text: $newBinExts).textFieldStyle(.roundedBorder)
                 HStack(spacing: 8) {
-                    Text("颜色").font(.caption).foregroundStyle(.secondary)
+                    Text("颜色").font(FiloFont.caption).foregroundStyle(FiloTheme.textSecondary)
                     ForEach(FinderTag.allCases) { tag in
                         Button { newBinColor = tag } label: {
                             Circle().fill(tag.color).frame(width: 16, height: 16)
@@ -145,7 +146,7 @@ struct DesktopOrganizerSheet: View {
                 }
                 HStack {
                     Spacer()
-                    Button("取消") { showingAddBin = false }.filoGlassButton()
+                    Button("取消") { showingAddBin = false }.filoButton()
                     Button("添加") {
                         let exts = newBinExts.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
                         let name = newBinName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -155,7 +156,7 @@ struct DesktopOrganizerSheet: View {
                         showingAddBin = false
                     }
                     .keyboardShortcut(.defaultAction)
-                    .filoGlassButton(prominent: true)
+                    .filoButton(prominent: true)
                 }
             }
             .padding(18)
@@ -169,29 +170,29 @@ struct DesktopOrganizerSheet: View {
                 Image(systemName: bin.icon)
                     .foregroundStyle(bin.tint)
                 Text(bin.title)
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(FiloFont.label)
                 Text("\(bin.items.count)")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .font(FiloFont.label)
+                    .foregroundStyle(FiloTheme.textSecondary)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 1)
-                    .background(Capsule().fill(Color.primary.opacity(0.07)))
+                    .background(Capsule().fill(FiloTheme.surfaceSubtle))
                 Spacer()
                 if !bin.items.isEmpty && bin.id != "folders" {
                     Button("一键收纳") {
                         packItemsIntoFolder(items: bin.items, folderName: bin.title)
                     }
                     .controlSize(.mini)
-                    .filoGlassButton()
+                    .filoButton()
                 }
                 if let customID = bin.customBinID {
                     Button {
                         settings.desktopCustomBins.removeAll { $0.id == customID }
                     } label: {
-                        Image(systemName: "xmark").font(.system(size: 9))
+                        Image(systemName: "xmark").font(FiloFont.caption)
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(FiloTheme.textSecondary)
                 }
             }
 
@@ -199,8 +200,8 @@ struct DesktopOrganizerSheet: View {
 
             if bin.items.isEmpty {
                 Text("暂无匹配文件")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .font(FiloFont.caption)
+                    .foregroundStyle(FiloTheme.textTertiary)
                     .frame(maxWidth: .infinity, minHeight: 70, alignment: .center)
             } else {
                 ScrollView {
@@ -212,8 +213,8 @@ struct DesktopOrganizerSheet: View {
                                     if selected { selectedIDs.remove(item.id) } else { selectedIDs.insert(item.id) }
                                 } label: {
                                     Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(selected ? Color.accentColor : .secondary)
+                                        .font(FiloFont.body)
+                                        .foregroundStyle(selected ? FiloTheme.accent : .secondary)
                                 }
                                 .buttonStyle(.plain)
 
@@ -222,7 +223,7 @@ struct DesktopOrganizerSheet: View {
                                     .frame(width: 16, height: 16)
 
                                 Text(item.displayName)
-                                    .font(.system(size: 11.5))
+                                    .font(FiloFont.caption)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
 
@@ -232,8 +233,8 @@ struct DesktopOrganizerSheet: View {
                                     QuickLookController.shared.showPreview(for: [item])
                                 } label: {
                                     Image(systemName: "eye")
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(.secondary)
+                                        .font(FiloFont.caption)
+                                        .foregroundStyle(FiloTheme.textSecondary)
                                 }
                                 .buttonStyle(.plain)
                                 .help("快速查看")
@@ -250,14 +251,7 @@ struct DesktopOrganizerSheet: View {
             }
         }
         .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.primary.opacity(0.04))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(bin.tint.opacity(0.25), lineWidth: 0.7)
-        )
+        .filoCard(cornerRadius: FiloTheme.radiusCard, stroke: bin.tint.opacity(0.25))
     }
 
     private func loadDesktop() {
@@ -286,7 +280,10 @@ struct DesktopOrganizerSheet: View {
         guard !urls.isEmpty else { return }
         do {
             let folder = try FileOperations.createNewFolder(in: desktopURL, baseName: folderName)
-            _ = try FileOperations.moveItems(urls, to: folder)
+            let moved = try FileOperations.moveItems(urls, to: folder)
+            if !moved.isEmpty {
+                SystemSoundFeedback.playTransferComplete()
+            }
             selectedIDs.removeAll()
             loadDesktop()
             onCompleted("已将 \(urls.count) 项收纳至「\(folder.lastPathComponent)」")

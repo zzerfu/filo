@@ -35,7 +35,7 @@ struct BubbleAnimatedContainer<Content: View>: View {
 
     var body: some View {
         content()
-            .filoGlassRounded(cornerRadius: cornerRadius)
+            .filoPanel(cornerRadius: cornerRadius)
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .scaleEffect(
                 x: state.isPresented ? 1.0 : 0.16,

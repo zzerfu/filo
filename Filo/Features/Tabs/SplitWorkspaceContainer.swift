@@ -6,6 +6,7 @@ import SwiftUI
 struct SplitWorkspaceContainer<PaneContent: View>: View {
     @ObservedObject var tabManager: TabManager
     let topOverlayInset: CGFloat
+    var theme: AppTheme = .duoGit
     @ViewBuilder let makePane: (BrowserTab, Int, Bool, CGFloat) -> PaneContent
 
     // Optional per-layout ratio overrides (primary split & secondary split).
@@ -17,7 +18,8 @@ struct SplitWorkspaceContainer<PaneContent: View>: View {
         let panes = tabManager.paneTabs
         let activeIdx = tabManager.activePaneIndex
         let isSplit = (layout != .single)
-        let gap: CGFloat = isSplit ? 8 : 0
+        let isGlass = (theme == .liquidGlass)
+        let gap: CGFloat = isSplit ? (isGlass ? 8 : 10) : 0
 
         GeometryReader { proxy in
             let containerSize = proxy.size
@@ -69,9 +71,10 @@ struct SplitWorkspaceContainer<PaneContent: View>: View {
                     }
                 }
             }
-            .padding(.horizontal, isSplit ? 6 : 0)
-            .padding(.bottom, isSplit ? 6 : 0)
+            .padding(.horizontal, (isGlass && isSplit) ? 6 : 0)
+            .padding(.bottom, (isGlass && isSplit) ? 6 : 0)
             .frame(width: containerSize.width, height: containerSize.height, alignment: .topLeading)
+            .background(isGlass ? Color.clear : FiloTheme.canvas)
             .animation(DesignTokens.springBouncy, value: layout)
             .animation(DesignTokens.springBouncy, value: activeIdx)
         }
@@ -86,20 +89,20 @@ struct SplitWorkspaceContainer<PaneContent: View>: View {
         topInset: CGFloat,
         size: CGSize
     ) -> some View {
+        let isGlass = (theme == .liquidGlass)
         let cornerRadius: CGFloat = isSplit ? 14 : 0
         makePane(tab, index, isActive, topInset)
             .frame(width: max(120, size.width), height: max(110, size.height))
             .overlay {
-                if isSplit && !isActive {
-                    // Gently dim inactive panes so the active pane stands out cleanly without blue focus rings.
+                if isGlass && isSplit && !isActive {
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                         .fill(Color(nsColor: .windowBackgroundColor).opacity(0.24))
                         .allowsHitTesting(false)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: isGlass ? cornerRadius : 0, style: .continuous))
             .overlay {
-                if isSplit {
+                if isGlass && isSplit {
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                         .strokeBorder(
                             isActive ? Color.primary.opacity(0.20) : Color.primary.opacity(0.07),
@@ -109,9 +112,9 @@ struct SplitWorkspaceContainer<PaneContent: View>: View {
                 }
             }
             .shadow(
-                color: (isSplit && isActive) ? Color.black.opacity(0.14) : Color.clear,
-                radius: isActive ? 10 : 0,
-                y: isActive ? 3 : 0
+                color: (isGlass && isSplit && isActive) ? Color.black.opacity(0.14) : Color.clear,
+                radius: (isGlass && isActive) ? 10 : 0,
+                y: (isGlass && isActive) ? 3 : 0
             )
             .scaleEffect((isSplit && !isActive) ? 0.992 : 1.0)
             .simultaneousGesture(
@@ -135,8 +138,9 @@ struct SplitWorkspaceContainer<PaneContent: View>: View {
         gap: CGFloat,
         topInset: CGFloat
     ) -> LayoutPlan {
-        let padX: CGFloat = layout == .single ? 0 : 6
-        let padBottom: CGFloat = layout == .single ? 0 : 6
+        let isGlass = (theme == .liquidGlass)
+        let padX: CGFloat = (isGlass && layout != .single) ? 6 : 0
+        let padBottom: CGFloat = (isGlass && layout != .single) ? 6 : 0
         let fullW = max(120, size.width - padX * 2)
         let fullH = max(110, size.height - padBottom)
         let topAreaY = layout == .single ? 0 : topInset
@@ -284,7 +288,7 @@ private struct SplitDragDivider: View {
         Group {
             if spec.isHorizontalAxis {
                 Capsule()
-                    .fill(isHovering ? Color.accentColor.opacity(0.6) : Color.primary.opacity(0.0))
+                    .fill(isHovering ? FiloTheme.accent.opacity(0.6) : Color.clear)
                     .frame(width: isHovering ? 3 : 2, height: max(24, spec.spanLength * 0.45))
                     .frame(width: hitThickness, height: spec.spanLength)
                     .contentShape(Rectangle())
@@ -302,7 +306,7 @@ private struct SplitDragDivider: View {
                     )
             } else {
                 Capsule()
-                    .fill(isHovering ? Color.accentColor.opacity(0.6) : Color.primary.opacity(0.0))
+                    .fill(isHovering ? FiloTheme.accent.opacity(0.6) : Color.clear)
                     .frame(width: max(24, spec.spanLength * 0.45), height: isHovering ? 3 : 2)
                     .frame(width: spec.spanLength, height: hitThickness)
                     .contentShape(Rectangle())
@@ -355,8 +359,8 @@ struct SplitLayoutPickerPopover: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("分屏布局（12 种）")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.secondary)
+                .font(FiloFont.label)
+                .foregroundStyle(FiloTheme.textSecondary)
 
             LazyVGrid(columns: columns, spacing: 8) {
                 ForEach(SplitLayout.allCases) { layout in
@@ -372,17 +376,17 @@ struct SplitLayoutPickerPopover: View {
                                 .frame(width: 48, height: 32)
                             Text(layout.title)
                                 .font(.system(size: 10, weight: active ? .semibold : .regular))
-                                .foregroundStyle(active ? Color.accentColor : .primary)
+                                .foregroundStyle(active ? FiloTheme.accent : FiloTheme.textSecondary)
                                 .lineLimit(1)
                         }
                         .frame(width: 68, height: 54)
                         .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(active ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.04))
+                            RoundedRectangle(cornerRadius: FiloTheme.radiusControl, style: .continuous)
+                                .fill(active ? FiloTheme.accentSoft : FiloTheme.surfaceSubtle)
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(active ? Color.accentColor : Color.clear, lineWidth: 1)
+                            RoundedRectangle(cornerRadius: FiloTheme.radiusControl, style: .continuous)
+                                .strokeBorder(active ? FiloTheme.accentBorder : FiloTheme.hairline, lineWidth: 1)
                         )
                     }
                     .buttonStyle(FiloJellyButtonStyle(scaleDown: 0.92))
@@ -398,10 +402,10 @@ private struct SplitLayoutSchematic: View {
     let active: Bool
 
     private var fill: Color {
-        active ? Color.accentColor.opacity(0.35) : Color.secondary.opacity(0.24)
+        active ? FiloTheme.accent.opacity(0.28) : FiloTheme.statusIdle.opacity(0.28)
     }
     private var stroke: Color {
-        active ? Color.accentColor : Color.secondary.opacity(0.5)
+        active ? FiloTheme.accent : FiloTheme.statusIdle
     }
 
     var body: some View {

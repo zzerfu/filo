@@ -4,6 +4,8 @@ import QuickLookThumbnailing
 import SwiftUI
 
 struct FileIconGridView: NSViewRepresentable {
+    let tabID: UUID
+    let itemsRevision: Int
     let items: [FileItem]
     @Binding var selection: Set<String>
     @Binding var pendingRenameID: String?
@@ -14,6 +16,7 @@ struct FileIconGridView: NSViewRepresentable {
     let cutPaths: Set<String>
     let topInset: CGFloat
     let bottomInset: CGFloat
+    var theme: AppTheme = .duoGit
     let actions: BrowserActions
     let onSortChange: (SortField) -> Void
 
@@ -29,7 +32,7 @@ struct FileIconGridView: NSViewRepresentable {
         scrollView.borderType = .noBorder
         scrollView.focusRingType = .none
         scrollView.drawsBackground = true
-        scrollView.backgroundColor = .controlBackgroundColor
+        scrollView.backgroundColor = theme == .liquidGlass ? .controlBackgroundColor : .filoSurface
         scrollView.automaticallyAdjustsContentInsets = false
         scrollView.contentInsets = NSEdgeInsets(top: topInset, left: 0, bottom: bottomInset, right: 0)
         scrollView.scrollerInsets = NSEdgeInsets(top: topInset, left: 0, bottom: bottomInset, right: 0)
@@ -47,7 +50,7 @@ struct FileIconGridView: NSViewRepresentable {
         collectionView.isSelectable = true
         collectionView.allowsMultipleSelection = true
         collectionView.allowsEmptySelection = true
-        collectionView.backgroundColors = [.controlBackgroundColor]
+        collectionView.backgroundColors = [theme == .liquidGlass ? .controlBackgroundColor : .filoSurface]
         collectionView.register(
             FiloIconCollectionItem.self,
             forItemWithIdentifier: FiloIconCollectionItem.identifier
@@ -92,18 +95,33 @@ struct FileIconGridView: NSViewRepresentable {
             }
         }
 
-        let needsReload = !coordinator.hasLoadedOnce || coordinator.items != items || coordinator.cutPaths != cutPaths || coordinator.iconSize != iconSize
+        let themeChanged = coordinator.lastTheme != theme
+        if themeChanged {
+            coordinator.lastTheme = theme
+            let bg: NSColor = theme == .liquidGlass ? .controlBackgroundColor : .filoSurface
+            scrollView.backgroundColor = bg
+            collectionView.backgroundColors = [bg]
+        }
+
+        let needsReload = !coordinator.hasLoadedOnce
+            || coordinator.lastTabID != tabID
+            || coordinator.lastItemsRevision != itemsRevision
+            || coordinator.cutPaths != cutPaths
+            || coordinator.iconSize != iconSize
+            || themeChanged
         coordinator.items = items
         coordinator.cutPaths = cutPaths
         coordinator.iconSize = iconSize
 
         if needsReload {
             coordinator.hasLoadedOnce = true
+            coordinator.lastTabID = tabID
+            coordinator.lastItemsRevision = itemsRevision
             coordinator.isSyncingSelection = true
             collectionView.reloadData()
             coordinator.syncSelection(to: selection)
             coordinator.isSyncingSelection = false
-        } else {
+        } else if !coordinator.isRenaming {
             let current = coordinator.selectedIDs()
             if current != selection {
                 coordinator.isSyncingSelection = true
@@ -112,10 +130,11 @@ struct FileIconGridView: NSViewRepresentable {
             }
         }
 
-        if let renameID = pendingRenameID {
+        if let renameID = pendingRenameID, coordinator.queuedRenameID != renameID {
+            coordinator.queuedRenameID = renameID
             DispatchQueue.main.async {
-                coordinator.startInlineRename(itemID: renameID)
                 self.pendingRenameID = nil
+                coordinator.beginDeferredInlineRename(itemID: renameID)
             }
         }
     }
@@ -134,8 +153,13 @@ struct FileIconGridView: NSViewRepresentable {
         var iconSize: CGFloat
         weak var collectionView: FiloNSCollectionView?
         var hasLoadedOnce = false
+        var lastTabID: UUID?
+        var lastItemsRevision: Int = 0
+        var lastTheme: AppTheme?
         var isSyncingSelection = false
+        var queuedRenameID: String?
         private var renamingItemID: String?
+        var isRenaming: Bool { renamingItemID != nil }
         private var draggedItems: [FileItem] = []
         private let promiseQueue: OperationQueue = {
             let q = OperationQueue()
@@ -166,6 +190,7 @@ struct FileIconGridView: NSViewRepresentable {
                 item: item,
                 iconSize: iconSize,
                 isCut: isCut,
+                theme: parent.theme,
                 delegate: self,
                 onDoubleClick: { [weak self] in
                     self?.parent.actions.openItems([item])
@@ -294,18 +319,21 @@ struct FileIconGridView: NSViewRepresentable {
             let destURL: URL?
             if dropOperation == .on, indexPath.item >= 0 && indexPath.item < items.count,
                items[indexPath.item].isNavigableFolder, let folderURL = items[indexPath.item].url {
-                destURL = folderURL
+                destURL = items[indexPath.item].resolvedTargetDirectoryURL ?? folderURL
             } else {
                 destURL = parent.currentLocation.directoryURL
             }
-            guard let destination = destURL else { return false }
+            guard let rawDest = destURL else { return false }
+            let destination = FileOperations.resolveDestinationDirectory(rawDest)
 
             if let urls = draggingInfo.draggingPasteboard.readObjects(
                 forClasses: [NSURL.self],
                 options: [.urlReadingFileURLsOnly: true]
             ) as? [URL], !urls.isEmpty {
                 let isCopy = NSEvent.modifierFlags.contains(.option)
-                parent.actions.dropFiles(urls, destination, isCopy)
+                DispatchQueue.main.async { [weak self] in
+                    self?.parent.actions.dropFiles(urls, destination, isCopy)
+                }
                 return true
             }
 
@@ -331,20 +359,56 @@ struct FileIconGridView: NSViewRepresentable {
 
         // MARK: - Inline Rename
 
-        func startInlineRename(itemID: String) {
+        func beginDeferredInlineRename(itemID: String) {
+            if queuedRenameID == itemID {
+                queuedRenameID = nil
+            }
+            startInlineRename(itemID: itemID, attempt: 0)
+        }
+
+        func startInlineRename(itemID: String, attempt: Int = 0) {
             guard let collectionView,
                   let idx = items.firstIndex(where: { $0.id == itemID }),
                   items[idx].url != nil else {
                 return
             }
             let path = IndexPath(item: idx, section: 0)
-            collectionView.deselectAll(nil)
-            collectionView.selectItems(at: [path], scrollPosition: .nearestHorizontalEdge)
+            if collectionView.selectionIndexPaths != [path] {
+                isSyncingSelection = true
+                collectionView.deselectAll(nil)
+                collectionView.selectItems(at: [path], scrollPosition: .nearestHorizontalEdge)
+                isSyncingSelection = false
+            } else {
+                collectionView.scrollToItems(at: [path], scrollPosition: .nearestHorizontalEdge)
+            }
+            collectionView.layoutSubtreeIfNeeded()
+
             guard let viewItem = collectionView.item(at: path) as? FiloIconCollectionItem else {
+                if attempt < 3 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
+                        self?.startInlineRename(itemID: itemID, attempt: attempt + 1)
+                    }
+                }
                 return
             }
+
+            if renamingItemID == itemID,
+               let editor = viewItem.textField?.currentEditor(),
+               collectionView.window?.firstResponder === editor {
+                return
+            }
+
+            if let window = collectionView.window, !window.isKeyWindow {
+                window.makeKey()
+            }
+
             renamingItemID = itemID
-            viewItem.beginEditing(item: items[idx])
+            let focused = viewItem.beginEditing(item: items[idx])
+            if !focused && attempt < 3 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                    self?.startInlineRename(itemID: itemID, attempt: attempt + 1)
+                }
+            }
         }
 
         func controlTextDidEndEditing(_ obj: Notification) {
@@ -526,6 +590,9 @@ final class FiloIconCollectionItem: NSCollectionViewItem {
         root.onDoubleClick = { [weak self] in
             self?.onDoubleClick?()
         }
+        root.onAppearanceChange = { [weak self] in
+            self?.updateSelectionAppearance()
+        }
 
         thumbContainer.translatesAutoresizingMaskIntoConstraints = false
         thumbContainer.wantsLayer = true
@@ -599,13 +666,17 @@ final class FiloIconCollectionItem: NSCollectionViewItem {
         self.textField = titleField
     }
 
+    private var currentTheme: AppTheme = .duoGit
+
     func configure(
         item: FileItem,
         iconSize: CGFloat,
         isCut: Bool,
+        theme: AppTheme,
         delegate: NSTextFieldDelegate,
         onDoubleClick: @escaping () -> Void
     ) {
+        self.currentTheme = theme
         if let prevReq = activeThumbnailRequest {
             QLThumbnailGenerator.shared.cancel(prevReq)
             activeThumbnailRequest = nil
@@ -632,18 +703,7 @@ final class FiloIconCollectionItem: NSCollectionViewItem {
             $0.removeFromSuperview()
         }
         for tag in item.finderTags.prefix(4) {
-            let dot = NSView()
-            dot.translatesAutoresizingMaskIntoConstraints = false
-            dot.wantsLayer = true
-            dot.layer?.backgroundColor = tag.nsColor.cgColor
-            dot.layer?.cornerRadius = 4
-            dot.layer?.borderColor = NSColor.white.withAlphaComponent(0.75).cgColor
-            dot.layer?.borderWidth = 0.7
-            NSLayoutConstraint.activate([
-                dot.widthAnchor.constraint(equalToConstant: 8),
-                dot.heightAnchor.constraint(equalToConstant: 8)
-            ])
-            tagStack.addArrangedSubview(dot)
+            tagStack.addArrangedSubview(FiloTagDotView(color: tag.nsColor, diameter: 8, borderWidth: 0.7))
         }
 
         // Load real Finder-style QuickLook thumbnails with bounded NSCache and reuse cancellation.
@@ -656,7 +716,7 @@ final class FiloIconCollectionItem: NSCollectionViewItem {
             if let cached = IconThumbnailCache.shared.object(forKey: cacheKey) {
                 thumbImageView.image = cached
             } else {
-                thumbImageView.image = item.icon(size: iconSize)
+                thumbImageView.image = FileIconCache.shared.icon(for: item, size: iconSize)
                 let expectedID = item.id
                 let requestSize = CGSize(width: requestEdge, height: requestEdge)
                 let req = QLThumbnailGenerator.Request(
@@ -687,13 +747,14 @@ final class FiloIconCollectionItem: NSCollectionViewItem {
                 }
             }
         } else {
-            thumbImageView.image = item.icon(size: iconSize)
+            thumbImageView.image = FileIconCache.shared.icon(for: item, size: iconSize)
         }
 
         updateSelectionAppearance()
     }
 
-    func beginEditing(item: FileItem) {
+    @discardableResult
+    func beginEditing(item: FileItem) -> Bool {
         editingWidthConstraint?.isActive = true
         titlePill.layer?.backgroundColor = NSColor.clear.cgColor
         titleField.stringValue = item.name
@@ -701,9 +762,9 @@ final class FiloIconCollectionItem: NSCollectionViewItem {
         titleField.isSelectable = true
         titleField.isBordered = true
         titleField.drawsBackground = true
-        titleField.backgroundColor = .textBackgroundColor
-        titleField.textColor = .labelColor
-        view.window?.makeFirstResponder(titleField)
+        titleField.backgroundColor = currentTheme == .liquidGlass ? .textBackgroundColor : .filoSurface
+        titleField.textColor = currentTheme == .liquidGlass ? .labelColor : .filoTextPrimary
+        let didFocus = view.window?.makeFirstResponder(titleField) ?? false
 
         if let editor = titleField.currentEditor() {
             let full = item.name as NSString
@@ -715,7 +776,9 @@ final class FiloIconCollectionItem: NSCollectionViewItem {
                 stemLen = ext.isEmpty ? full.length : max(0, full.length - ext.count - 1)
             }
             editor.selectedRange = NSRange(location: 0, length: stemLen)
+            return didFocus && (view.window?.firstResponder === editor)
         }
+        return false
     }
 
     func endEditingAppearance() {
@@ -727,26 +790,50 @@ final class FiloIconCollectionItem: NSCollectionViewItem {
     private func updateSelectionAppearance() {
         let active = isSelected || highlightState == .forSelection
         let isDrop = highlightState == .asDropTarget
-        if isDrop {
-            thumbContainer.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.28).cgColor
-            thumbContainer.layer?.borderWidth = 1.5
-            thumbContainer.layer?.borderColor = NSColor.controlAccentColor.cgColor
-        } else if active {
-            thumbContainer.layer?.backgroundColor = NSColor.unemphasizedSelectedContentBackgroundColor.withAlphaComponent(0.55).cgColor
-            thumbContainer.layer?.borderWidth = 0
-            titlePill.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
-            titleField.textColor = .white
+        if currentTheme == .liquidGlass {
+            if isDrop {
+                thumbContainer.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.28).cgColor
+                thumbContainer.layer?.borderWidth = 1.5
+                thumbContainer.layer?.borderColor = NSColor.controlAccentColor.cgColor
+            } else if active {
+                thumbContainer.layer?.backgroundColor = NSColor.unemphasizedSelectedContentBackgroundColor.withAlphaComponent(0.55).cgColor
+                thumbContainer.layer?.borderWidth = 0
+                titlePill.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
+                titleField.textColor = .white
+            } else {
+                thumbContainer.layer?.backgroundColor = NSColor.clear.cgColor
+                thumbContainer.layer?.borderWidth = 0
+                titlePill.layer?.backgroundColor = NSColor.clear.cgColor
+                titleField.textColor = .labelColor
+            }
         } else {
-            thumbContainer.layer?.backgroundColor = NSColor.clear.cgColor
-            thumbContainer.layer?.borderWidth = 0
-            titlePill.layer?.backgroundColor = NSColor.clear.cgColor
-            titleField.textColor = .labelColor
+            if isDrop {
+                thumbContainer.layer?.backgroundColor = NSColor.filoAccentSoft.cgColor
+                thumbContainer.layer?.borderWidth = 1.5
+                thumbContainer.layer?.borderColor = NSColor.filoAccent.cgColor
+            } else if active {
+                thumbContainer.layer?.backgroundColor = NSColor.filoSelection.cgColor
+                thumbContainer.layer?.borderWidth = 0
+                titlePill.layer?.backgroundColor = NSColor.filoSelection.cgColor
+                titleField.textColor = .filoTextPrimary
+            } else {
+                thumbContainer.layer?.backgroundColor = NSColor.clear.cgColor
+                thumbContainer.layer?.borderWidth = 0
+                titlePill.layer?.backgroundColor = NSColor.clear.cgColor
+                titleField.textColor = .filoTextPrimary
+            }
         }
     }
 }
 
 private final class IconItemRootView: NSView {
     var onDoubleClick: (() -> Void)?
+    var onAppearanceChange: (() -> Void)?
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        onAppearanceChange?()
+    }
 
     override func mouseDown(with event: NSEvent) {
         if event.clickCount == 2 {

@@ -92,6 +92,9 @@ public struct FileItem: Identifiable, Hashable, Sendable {
     public let isPackage: Bool
     public let isHidden: Bool
     public let isSymbolicLink: Bool
+    /// When this item is a POSIX symlink or Finder alias pointing to a browsable folder,
+    /// holds the resolved target directory URL so navigation and drops work seamlessly.
+    public let resolvedTargetDirectoryURL: URL?
     public let fileSize: Int64?
     public let modificationDate: Date?
     public let creationDate: Date?
@@ -109,6 +112,7 @@ public struct FileItem: Identifiable, Hashable, Sendable {
         isPackage: Bool = false,
         isHidden: Bool = false,
         isSymbolicLink: Bool = false,
+        resolvedTargetDirectoryURL: URL? = nil,
         fileSize: Int64?,
         modificationDate: Date?,
         creationDate: Date?,
@@ -125,6 +129,7 @@ public struct FileItem: Identifiable, Hashable, Sendable {
         self.isPackage = isPackage
         self.isHidden = isHidden
         self.isSymbolicLink = isSymbolicLink
+        self.resolvedTargetDirectoryURL = resolvedTargetDirectoryURL
         self.fileSize = fileSize
         self.modificationDate = modificationDate
         self.creationDate = creationDate
@@ -253,6 +258,7 @@ public struct FileItem: Identifiable, Hashable, Sendable {
         .isPackageKey,
         .isHiddenKey,
         .isSymbolicLinkKey,
+        .isAliasFileKey,
         .fileSizeKey,
         .totalFileSizeKey,
         .contentModificationDateKey,
@@ -266,10 +272,30 @@ public struct FileItem: Identifiable, Hashable, Sendable {
         let values = preloaded ?? (try? url.resourceValues(forKeys: diskResourceKeys))
         let name = values?.name ?? url.lastPathComponent
         let displayName = values?.localizedName ?? name
-        let isDirectory = values?.isDirectory ?? false
-        let isPackage = values?.isPackage ?? false
+        var isDirectory = values?.isDirectory ?? false
+        var isPackage = values?.isPackage ?? false
         let isHidden = (values?.isHidden ?? false) || name.hasPrefix(".")
         let isSymLink = values?.isSymbolicLink ?? false
+        let isAlias = values?.isAliasFile ?? false
+        var resolvedDirURL: URL?
+        // POSIX symlinks (e.g. DMG's Applications -> /Applications) and Finder aliases report
+        // isDirectory == false; resolve them so folder navigation and drop targets work natively.
+        if !isDirectory && (isSymLink || isAlias) {
+            let resolved: URL?
+            if isSymLink {
+                resolved = url.resolvingSymlinksInPath().standardizedFileURL
+            } else {
+                resolved = try? URL(resolvingAliasFileAt: url, options: [.withoutUI, .withoutMounting]).standardizedFileURL
+            }
+            if let resolved,
+               let rVals = try? resolved.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]),
+               (rVals.isDirectory ?? false),
+               !(rVals.isPackage ?? false) {
+                isDirectory = true
+                isPackage = false
+                resolvedDirURL = resolved
+            }
+        }
         let size: Int64?
         if isDirectory && !isPackage {
             size = nil
@@ -308,6 +334,7 @@ public struct FileItem: Identifiable, Hashable, Sendable {
             isPackage: isPackage,
             isHidden: isHidden,
             isSymbolicLink: isSymLink,
+            resolvedTargetDirectoryURL: resolvedDirURL,
             fileSize: size,
             modificationDate: values?.contentModificationDate,
             creationDate: values?.creationDate,
@@ -401,5 +428,34 @@ public enum FileFormatting {
     public static func formatFullDate(_ date: Date?) -> String {
         guard let date else { return "--" }
         return fullDateFormatter.string(from: date)
+    }
+}
+
+/// Shared thread-safe bounded icon cache keyed by item ID + point size bucket so tab switches
+/// hit RAM instead of synchronous LaunchServices disk-icon lookups on the main thread.
+public final class FileIconCache: @unchecked Sendable {
+    public static let shared = FileIconCache()
+
+    private let cache: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 2000
+        return c
+    }()
+
+    public func icon(for item: FileItem, size: CGFloat) -> NSImage {
+        let bucket = Int(size.rounded())
+        let key = "\(item.id)#\(bucket)" as NSString
+        if let cached = cache.object(forKey: key) {
+            return cached
+        }
+        let img = item.icon(size: size)
+        cache.setObject(img, forKey: key)
+        return img
+    }
+
+    public func prewarm(items: [FileItem], size: CGFloat = 18, limit: Int = 40) {
+        for item in items.prefix(limit) {
+            _ = icon(for: item, size: size)
+        }
     }
 }

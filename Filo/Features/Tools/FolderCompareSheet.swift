@@ -27,7 +27,7 @@ struct FolderCompareSheet: View {
         VStack(spacing: 0) {
             HStack {
                 Label("文件夹对比与同步", systemImage: "arrow.left.arrow.right.square")
-                    .font(.headline)
+                    .font(FiloFont.title)
                 Spacer()
                 Toggle("显示一致项", isOn: $showIdentical)
                     .controlSize(.small)
@@ -39,7 +39,7 @@ struct FolderCompareSheet: View {
             HStack(spacing: 12) {
                 folderPickerCard(title: "左侧文件夹", url: $leftURL)
                 Image(systemName: "arrow.left.arrow.right")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(FiloTheme.textSecondary)
                 folderPickerCard(title: "右侧文件夹", url: $rightURL)
             }
             .padding(12)
@@ -54,7 +54,7 @@ struct FolderCompareSheet: View {
 
                 Button("重新对比") { runCompare() }
                     .disabled(leftURL == nil || rightURL == nil || isScanning)
-                    .filoGlassButton()
+                    .filoButton()
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 8)
@@ -68,17 +68,17 @@ struct FolderCompareSheet: View {
                 VStack(spacing: 8) {
                     Image(systemName: leftURL != nil && rightURL != nil ? "checkmark.circle" : "folder.badge.questionmark")
                         .font(.system(size: 30, weight: .light))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(FiloTheme.textSecondary)
                     Text(leftURL != nil && rightURL != nil ? "两个文件夹没有差异" : "请选择左右两个文件夹开始对比")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .font(FiloFont.body)
+                        .foregroundStyle(FiloTheme.textSecondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(visibleEntries) { entry in
                     HStack(spacing: 10) {
                         Text(entry.status.label)
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(FiloFont.label)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
                             .background(Capsule().fill(badgeColor(entry.status).opacity(0.18)))
@@ -86,7 +86,7 @@ struct FolderCompareSheet: View {
                             .frame(width: 66)
 
                         Text(entry.relativePath)
-                            .font(.system(size: 12))
+                            .font(FiloFont.body)
                             .lineLimit(1)
                             .truncationMode(.middle)
 
@@ -94,7 +94,7 @@ struct FolderCompareSheet: View {
 
                         Text("左 \(FileFormatting.formatSize(entry.leftSize)) · 右 \(FileFormatting.formatSize(entry.rightSize))")
                             .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(FiloTheme.textSecondary)
                     }
                 }
                 .listStyle(.inset)
@@ -104,24 +104,25 @@ struct FolderCompareSheet: View {
 
             HStack {
                 if let errorMessage {
-                    Text(errorMessage).font(.caption).foregroundStyle(.red)
+                    Text(errorMessage).font(FiloFont.caption).foregroundStyle(FiloTheme.statusFailed)
                 } else {
                     Text("将执行 \(plannedActions.count) 项同步操作（覆盖或清理文件均移至废纸篓，安全可恢复）")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(FiloFont.caption)
+                        .foregroundStyle(FiloTheme.textSecondary)
                 }
                 Spacer()
-                Button("关闭", action: onClose).filoGlassButton()
+                Button("关闭", action: onClose).filoButton()
                 Button("执行同步（\(plannedActions.count) 项）") {
                     executeSync()
                 }
                 .disabled(plannedActions.isEmpty || isScanning)
                 .keyboardShortcut(.defaultAction)
-                .filoGlassButton(prominent: true)
+                .filoButton(prominent: true)
             }
             .padding(12)
         }
         .frame(width: 800, height: 540)
+        .background(FiloTheme.canvas)
         .onAppear { runCompare() }
         .onChange(of: leftURL) { _, _ in runCompare() }
         .onChange(of: rightURL) { _, _ in runCompare() }
@@ -130,9 +131,9 @@ struct FolderCompareSheet: View {
     private func folderPickerCard(title: String, url: Binding<URL?>) -> some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.caption).foregroundStyle(.secondary)
+                Text(title).font(FiloFont.caption).foregroundStyle(FiloTheme.textSecondary)
                 Text(url.wrappedValue?.path ?? "未选择")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(FiloFont.body)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
@@ -143,20 +144,20 @@ struct FolderCompareSheet: View {
                 if panel.runModal() == .OK { url.wrappedValue = panel.url }
             }
             .controlSize(.small)
-            .filoGlassButton()
+            .filoButton()
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
+        .filoCard(cornerRadius: FiloTheme.radiusCard)
     }
 
     private func badgeColor(_ status: FolderDiffStatus) -> Color {
         switch status {
-        case .leftOnly: return .blue
-        case .rightOnly: return .purple
-        case .leftNewer: return .green
-        case .rightNewer: return .orange
-        case .differentSize: return .red
-        case .identical: return .secondary
+        case .leftOnly: return FiloTheme.accent
+        case .rightOnly: return FiloTheme.accent
+        case .leftNewer: return FiloTheme.statusGood
+        case .rightNewer: return FiloTheme.statusIdle
+        case .differentSize: return FiloTheme.statusFailed
+        case .identical: return FiloTheme.textTertiary
         }
     }
 

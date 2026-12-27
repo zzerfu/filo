@@ -1,5 +1,15 @@
 import Foundation
 
+public struct FavoriteInsertResult: Equatable, Sendable {
+    public let addedNames: [String]
+    public let movedNames: [String]
+
+    public init(addedNames: [String], movedNames: [String]) {
+        self.addedNames = addedNames
+        self.movedNames = movedNames
+    }
+}
+
 public struct CodableTabSnapshot: Codable, Hashable, Sendable {
     public let location: BrowserLocation
     public let groupID: UUID?
@@ -33,6 +43,14 @@ public final class AppSettings: ObservableObject {
 
     @Published public var viewMode: ViewMode {
         didSet { save(viewMode, for: "viewMode") }
+    }
+
+    @Published public var theme: AppTheme {
+        didSet { save(theme, for: "theme") }
+    }
+
+    @Published public var appearanceMode: AppAppearanceMode {
+        didSet { save(appearanceMode, for: "appearanceMode") }
     }
 
     @Published public var iconSize: Double {
@@ -79,15 +97,17 @@ public final class AppSettings: ObservableObject {
         didSet { defaults.set(restoreTabsOnLaunch, forKey: keyPrefix + "restoreTabsOnLaunch") }
     }
 
-    @Published public var savedTabs: [CodableTabSnapshot] {
+    // Persistence-only session state (never observed by SwiftUI views; keeping them un-@Published
+    // prevents tab switches and window resizes from broadcasting full-window objectWillChange).
+    public var savedTabs: [CodableTabSnapshot] {
         didSet { save(savedTabs, for: "savedTabs") }
     }
 
-    @Published public var selectedTabIndex: Int {
+    public var selectedTabIndex: Int {
         didSet { defaults.set(selectedTabIndex, forKey: keyPrefix + "selectedTabIndex") }
     }
 
-    @Published public var windowFrame: CodableRect? {
+    public var windowFrame: CodableRect? {
         didSet {
             if let windowFrame {
                 save(windowFrame, for: "windowFrame")
@@ -164,6 +184,8 @@ public final class AppSettings: ObservableObject {
         let prefix = "filo.settings."
 
         self.viewMode = Self.load(ViewMode.self, key: prefix + "viewMode", from: defaults) ?? .list
+        self.theme = Self.load(AppTheme.self, key: prefix + "theme", from: defaults) ?? .duoGit
+        self.appearanceMode = Self.load(AppAppearanceMode.self, key: prefix + "appearanceMode", from: defaults) ?? .system
         let storedIconSize = defaults.object(forKey: prefix + "iconSize") as? Double ?? 80.0
         self.iconSize = min(max(storedIconSize, 48.0), 128.0)
         self.sortField = Self.load(SortField.self, key: prefix + "sortField", from: defaults) ?? .name
@@ -231,6 +253,60 @@ public final class AppSettings: ObservableObject {
         return true
     }
 
+    /// Inserts dragged folders into `favoritePaths` at an exact visible slot index (moving any
+    /// already-favorited folders to that slot) while preserving non-existent/unmounted tail entries.
+    @discardableResult
+    public func insertFavorites(
+        urls: [URL],
+        atVisibleIndex visibleIndex: Int,
+        visiblePaths: [String]
+    ) -> FavoriteInsertResult {
+        let fm = FileManager.default
+        var validPaths: [String] = []
+        var seen = Set<String>()
+        for url in urls {
+            let clean = url.standardizedFileURL
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: clean.path, isDirectory: &isDir), isDir.boolValue else { continue }
+            if seen.insert(clean.path).inserted {
+                validPaths.append(clean.path)
+            }
+        }
+        guard !validPaths.isEmpty else {
+            return FavoriteInsertResult(addedNames: [], movedNames: [])
+        }
+
+        let existingSet = Set(favoritePaths)
+        var reordered = visiblePaths
+        var adjustedIndex = min(max(0, visibleIndex), reordered.count)
+        var addedNames: [String] = []
+        var movedNames: [String] = []
+
+        for path in validPaths {
+            let displayName = fm.displayName(atPath: path)
+            if let existingVisibleIdx = reordered.firstIndex(of: path) {
+                reordered.remove(at: existingVisibleIdx)
+                if existingVisibleIdx < adjustedIndex {
+                    adjustedIndex -= 1
+                }
+                movedNames.append(displayName)
+            } else if existingSet.contains(path) {
+                movedNames.append(displayName)
+            } else {
+                addedNames.append(displayName)
+            }
+        }
+
+        reordered.insert(contentsOf: validPaths, at: min(max(0, adjustedIndex), reordered.count))
+        let visibleSet = Set(reordered)
+        let missingTail = favoritePaths.filter { !visibleSet.contains($0) }
+        let updated = reordered + missingTail
+        if favoritePaths != updated {
+            favoritePaths = updated
+        }
+        return FavoriteInsertResult(addedNames: addedNames, movedNames: movedNames)
+    }
+
     public func removeFavorite(path: String) {
         let clean = URL(fileURLWithPath: path).standardizedFileURL.path
         favoritePaths.removeAll { $0 == clean }
@@ -291,6 +367,8 @@ public final class AppSettings: ObservableObject {
 
     public func resetPreferences() {
         viewMode = .list
+        theme = .duoGit
+        appearanceMode = .system
         iconSize = 80
         sortField = .name
         sortOrder = .ascending

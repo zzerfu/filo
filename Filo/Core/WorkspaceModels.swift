@@ -1,5 +1,51 @@
 import Foundation
 
+// MARK: - Interface Theme & Appearance
+
+public enum AppTheme: String, CaseIterable, Identifiable, Codable, Sendable {
+    case duoGit
+    case liquidGlass
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .duoGit: return "极简卡片（DuoGit）"
+        case .liquidGlass: return "液态玻璃（原生）"
+        }
+    }
+
+    public var shortTitle: String {
+        switch self {
+        case .duoGit: return "极简卡片"
+        case .liquidGlass: return "液态玻璃"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .duoGit: return "一体化无边界画布、纯色圆角主卡与轻盈表格细线"
+        case .liquidGlass: return "macOS 26 液态玻璃侧栏、统一工具栏与悬浮玻璃胶囊"
+        }
+    }
+}
+
+public enum AppAppearanceMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case system
+    case light
+    case dark
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .light: return "浅色"
+        case .dark: return "深色"
+        }
+    }
+}
+
 // MARK: - 12 Split Pane Layouts
 
 public enum SplitLayout: String, CaseIterable, Identifiable, Codable, Sendable {

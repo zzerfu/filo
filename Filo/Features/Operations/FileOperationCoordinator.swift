@@ -4,15 +4,25 @@ import SwiftUI
 
 /// Plays native macOS Finder/system feedback sounds while respecting System Settings UI sound toggle.
 @MainActor
-private enum SystemSoundFeedback {
+enum SystemSoundFeedback {
     private static let copySoundURL = URL(fileURLWithPath: "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/system/Volume Mount.aif")
+    private static let trashSoundURLs: [URL] = [
+        URL(fileURLWithPath: "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/finder/move to trash.aif"),
+        URL(fileURLWithPath: "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/dock/drag to trash.aif")
+    ]
     private static var cachedCopySound: NSSound?
+    private static var cachedTrashSound: NSSound?
 
-    static func playCopyComplete() {
-        // Respect macOS "Play user interface sound effects" setting.
+    private static var isUIAudioEnabled: Bool {
         if let enabled = UserDefaults.standard.object(forKey: "com.apple.sound.uiaudio.enabled") as? Int, enabled == 0 {
-            return
+            return false
         }
+        return true
+    }
+
+    static func playTransferComplete() {
+        // Respect macOS "Play user interface sound effects" setting.
+        guard isUIAudioEnabled else { return }
         if cachedCopySound == nil {
             if FileManager.default.fileExists(atPath: copySoundURL.path),
                let sound = NSSound(contentsOf: copySoundURL, byReference: true) {
@@ -24,7 +34,30 @@ private enum SystemSoundFeedback {
             }
         }
         cachedCopySound?.stop()
+        cachedCopySound?.currentTime = 0
         cachedCopySound?.play()
+    }
+
+    static func playCopyComplete() {
+        playTransferComplete()
+    }
+
+    /// Plays macOS Finder's native paper-crumple sound when items are moved to Trash.
+    static func playMoveToTrash() {
+        guard isUIAudioEnabled else { return }
+        if cachedTrashSound == nil {
+            for url in trashSoundURLs {
+                if FileManager.default.fileExists(atPath: url.path),
+                   let sound = NSSound(contentsOf: url, byReference: true) {
+                    sound.volume = 0.85
+                    cachedTrashSound = sound
+                    break
+                }
+            }
+        }
+        cachedTrashSound?.stop()
+        cachedTrashSound?.currentTime = 0
+        cachedTrashSound?.play()
     }
 }
 
@@ -345,6 +378,7 @@ final class FileOperationCoordinator: ObservableObject {
                 if !originals.isEmpty {
                     LocalFileIndex.shared.remove(urls: originals)
                     self.tabManager.reloadTabs(affectedDirectories: parentDirs)
+                    SystemSoundFeedback.playMoveToTrash()
                 }
                 onComplete(pairs, originals)
             },
@@ -504,13 +538,83 @@ final class FileOperationCoordinator: ObservableObject {
         )
     }
 
+    // MARK: - Name Conflict Resolution
+
+    /// Finder-style one-shot conflict prompt for a whole batch.
+    /// Returns nil when the user cancels (the operation must not start).
+    private func resolveNameConflicts(urls: [URL], destination: URL, isMove: Bool) -> NameConflictPolicy? {
+        let names = FileOperations.conflictingNames(for: urls, in: destination, isMove: isMove)
+        guard !names.isEmpty else { return .keepBoth }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        let destName = FileManager.default.displayName(atPath: destination.path)
+        if names.count == 1 {
+            alert.messageText = "「\(destName)」中已存在名为「\(names[0])」的项目"
+        } else {
+            alert.messageText = "「\(destName)」中已存在 \(names.count) 个同名项目"
+        }
+        var detail = "要替换现有项目吗？被替换的项目会先移到废纸篓，可随时恢复。"
+        if names.count > 1 {
+            let preview = names.prefix(3).joined(separator: "、")
+            detail += "\n冲突项目：\(preview)\(names.count > 3 ? " 等" : "")"
+        }
+        detail += "\n选择“保留两者”会自动为新项目改名。"
+        alert.informativeText = detail
+        alert.addButton(withTitle: "替换")
+        alert.addButton(withTitle: "保留两者")
+        alert.addButton(withTitle: "取消")
+        alert.buttons[0].hasDestructiveAction = true
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return .replace
+        case .alertSecondButtonReturn: return .keepBoth
+        default: return nil
+        }
+    }
+
+    /// Warns when placing DMGs or other non-`.app` items into `/Applications` or `~/Applications`.
+    /// Returns true when safe to proceed (or user explicitly confirms).
+    private func confirmNonApplicationDropIfNeeded(urls: [URL], destination: URL) -> Bool {
+        guard FileOperations.isApplicationsDirectory(destination) else { return true }
+        let nonApps = FileOperations.nonApplicationItems(in: urls)
+        guard !nonApps.isEmpty else { return true }
+
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        let destName = FileManager.default.displayName(atPath: destination.path)
+        if nonApps.count == 1 {
+            let item = nonApps[0]
+            if item.pathExtension.lowercased() == "dmg" {
+                alert.messageText = "「\(item.lastPathComponent)」是磁盘映像（DMG），并非应用程序本体"
+                alert.informativeText = "通常应先双击打开 DMG，再将其中的 .app 应用拖入「\(destName)」目录。\n确定仍要将此文件放入「\(destName)」吗？"
+            } else {
+                alert.messageText = "「\(item.lastPathComponent)」不是应用程序（.app）"
+                alert.informativeText = "「\(destName)」通常用于存放 .app 应用程序本体。\n确定仍要将此项目放入「\(destName)」吗？"
+            }
+        } else {
+            let hasDmg = nonApps.contains { $0.pathExtension.lowercased() == "dmg" }
+            alert.messageText = hasDmg ? "包含 \(nonApps.count) 个 DMG 或非应用程序项目" : "包含 \(nonApps.count) 个非应用程序（.app）项目"
+            let preview = nonApps.prefix(3).map(\.lastPathComponent).joined(separator: "、")
+            alert.informativeText = "「\(destName)」通常仅用于存放 .app 应用程序本体（DMG 需先打开后再拖入其中的 .app）。\n非应用项目：\(preview)\(nonApps.count > 3 ? " 等" : "")\n确定仍要继续吗？"
+        }
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "仍要放入")
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    /// Items on a read-only volume (e.g. a mounted DMG) can never be moved away; Finder copies instead.
+    private func sourcesAreReadOnly(_ urls: [URL]) -> Bool {
+        urls.contains { (try? $0.resourceValues(forKeys: [.volumeIsReadOnlyKey]).volumeIsReadOnly) == true }
+    }
+
     // MARK: - File Operations
 
     func openItems(_ items: [FileItem], in tab: BrowserTab) {
         guard let first = items.first else { return }
         if items.count == 1 {
             if first.isNavigableFolder {
-                if let url = first.url {
+                if let resolved = first.resolvedTargetDirectoryURL {
+                    tab.navigate(to: .directory(resolved))
+                } else if let url = first.url {
                     tab.navigate(to: .directory(url))
                 } else if let info = first.archiveInfo {
                     tab.navigate(to: .archive(archiveURL: info.archiveURL, innerPath: info.innerPath))
@@ -588,7 +692,10 @@ final class FileOperationCoordinator: ObservableObject {
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.prompt = "复制到此处"
-        guard panel.runModal() == .OK, let dest = panel.url else { return }
+        guard panel.runModal() == .OK, let rawDest = panel.url else { return }
+        let dest = FileOperations.resolveDestinationDirectory(rawDest)
+        guard confirmNonApplicationDropIfNeeded(urls: urls, destination: dest) else { return }
+        guard let policy = resolveNameConflicts(urls: urls, destination: dest, isMove: false) else { return }
         let partial = LockedList<URL>()
         startBackgroundOperation(
             title: "正在复制",
@@ -598,6 +705,7 @@ final class FileOperationCoordinator: ObservableObject {
                 try FileOperations.copyItems(
                     urls,
                     to: dest,
+                    conflictPolicy: policy,
                     onItemCompleted: { partial.append($0) },
                     onProgress: onProgress
                 )
@@ -723,13 +831,26 @@ final class FileOperationCoordinator: ObservableObject {
     }
 
     func pasteItems(into tab: BrowserTab) {
-        guard let destURL = tab.location.directoryURL else { return }
+        guard let rawDest = tab.location.directoryURL else { return }
+        let destURL = FileOperations.resolveDestinationDirectory(rawDest)
         let urls = clipboard.pasteboardFileURLs()
         guard !urls.isEmpty else { return }
         if clipboard.isCutActive {
             movePasteItems(into: tab)
             return
         }
+        guard confirmNonApplicationDropIfNeeded(urls: urls, destination: destURL) else { return }
+        guard let policy = resolveNameConflicts(urls: urls, destination: destURL, isMove: false) else { return }
+        runCopyPaste(urls: urls, into: tab, destURL: destURL, conflictPolicy: policy, clearsCutState: false)
+    }
+
+    private func runCopyPaste(
+        urls: [URL],
+        into tab: BrowserTab,
+        destURL: URL,
+        conflictPolicy: NameConflictPolicy,
+        clearsCutState: Bool
+    ) {
         let partial = LockedList<URL>()
         startBackgroundOperation(
             title: "正在粘贴",
@@ -739,11 +860,15 @@ final class FileOperationCoordinator: ObservableObject {
                 try FileOperations.copyItems(
                     urls,
                     to: destURL,
+                    conflictPolicy: conflictPolicy,
                     onItemCompleted: { partial.append($0) },
                     onProgress: onProgress
                 )
             },
             onSuccess: { [weak tab] pasted in
+                if clearsCutState {
+                    self.clipboard.clearCutState()
+                }
                 guard !pasted.isEmpty else { return }
                 LocalFileIndex.shared.upsert(urls: pasted)
                 self.tabManager.reloadTabs(affectedDirectories: [destURL])
@@ -765,9 +890,18 @@ final class FileOperationCoordinator: ObservableObject {
     }
 
     func movePasteItems(into tab: BrowserTab) {
-        guard let destURL = tab.location.directoryURL else { return }
+        guard let rawDest = tab.location.directoryURL else { return }
+        let destURL = FileOperations.resolveDestinationDirectory(rawDest)
         let urls = clipboard.pasteboardFileURLs()
         guard !urls.isEmpty else { return }
+        guard confirmNonApplicationDropIfNeeded(urls: urls, destination: destURL) else { return }
+        if sourcesAreReadOnly(urls) {
+            // Read-only source (mounted DMG etc.): "move" degrades to copy, like Finder.
+            guard let policy = resolveNameConflicts(urls: urls, destination: destURL, isMove: false) else { return }
+            runCopyPaste(urls: urls, into: tab, destURL: destURL, conflictPolicy: policy, clearsCutState: true)
+            return
+        }
+        guard let policy = resolveNameConflicts(urls: urls, destination: destURL, isMove: true) else { return }
         let sourceDirs = urls.map { $0.deletingLastPathComponent() }
         let partial = LockedList<(from: URL, to: URL)>()
         startBackgroundOperation(
@@ -778,6 +912,7 @@ final class FileOperationCoordinator: ObservableObject {
                 try FileOperations.moveItemsTrackingPairs(
                     urls,
                     to: destURL,
+                    conflictPolicy: policy,
                     onItemCompleted: { from, to in partial.append((from: from, to: to)) },
                     onProgress: onProgress
                 )
@@ -789,6 +924,7 @@ final class FileOperationCoordinator: ObservableObject {
                 self.tabManager.reloadTabs(affectedDirectories: sourceDirs + [destURL])
                 tab?.selectedItemIDs = Set(pairs.map { $0.to.standardizedFileURL.path })
                 self.registerMoveUndo(pairs: pairs, actionName: "移动")
+                SystemSoundFeedback.playTransferComplete()
                 self.showToast("已移动 \(pairs.count) 个项目")
             },
             onFailure: { error in
@@ -872,6 +1008,7 @@ final class FileOperationCoordinator: ObservableObject {
                 if !pairs.isEmpty {
                     self.registerTrashUndo(trashedPairs: pairs, actionName: "移到废纸篓")
                 }
+                SystemSoundFeedback.playMoveToTrash()
                 self.showToast(originals.count == 1 ? "已将“\(originals[0].lastPathComponent)”移到废纸篓" : "已将 \(originals.count) 个项目移到废纸篓")
             },
             onFailure: { [weak tab] error in
@@ -1032,8 +1169,18 @@ final class FileOperationCoordinator: ObservableObject {
                 return info
             },
             onSuccess: { info in
-                tab.navigate(to: .directory(info.mountPoint))
+                // DMG volumes open in a fresh tab bar tab by default; reuse one already at the mount point.
+                let mountPath = info.mountPoint.standardizedFileURL.path
+                let target: BrowserTab
+                if let existing = self.tabManager.tabs.first(where: { $0.location.directoryURL?.standardizedFileURL.path == mountPath }) {
+                    target = existing
+                    self.tabManager.selectTab(id: existing.id)
+                    target.reload(preservingSelection: true)
+                } else {
+                    target = self.tabManager.openNewTab(at: .directory(info.mountPoint))
+                }
                 self.showToast("已只读挂载「\(info.mountPoint.lastPathComponent)」")
+                self.loadDmgLayout(for: target, mountPoint: info.mountPoint)
             },
             onFailure: { error in
                 switch error {
@@ -1052,6 +1199,27 @@ final class FileOperationCoordinator: ObservableObject {
                 }
             }
         )
+    }
+
+    /// Reads the volume's built-in installer layout off the main thread, then presents it in the tab.
+    private func loadDmgLayout(for tab: BrowserTab, mountPoint: URL) {
+        let scopeToken = scopeManager.beginAccess(to: [mountPoint])
+        Task { [weak tab] in
+            let layout = await Task.detached(priority: .userInitiated) { () -> DmgVolumeLayout? in
+                defer { scopeToken.endAccess() }
+                return DmgVolumeLayout.read(volumeRoot: mountPoint)
+            }.value
+            guard let tab,
+                  tab.location.directoryURL?.standardizedFileURL.path == mountPoint.standardizedFileURL.path else {
+                return
+            }
+            if let layout {
+                tab.dmgLayout = layout
+                if tab.viewModeOverride == nil {
+                    tab.viewModeOverride = .icon
+                }
+            }
+        }
     }
 
     private func performArchiveExtraction(
@@ -1204,6 +1372,7 @@ final class FileOperationCoordinator: ObservableObject {
                 if !pairs.isEmpty {
                     self.registerTrashUndo(trashedPairs: pairs, actionName: "移到废纸篓")
                 }
+                SystemSoundFeedback.playMoveToTrash()
                 self.showToast(originals.count == 1 ? "已将“\(originals[0].lastPathComponent)”移到废纸篓" : "已将 \(originals.count) 个项目移到废纸篓")
             },
             onFailure: { error in
@@ -1221,23 +1390,75 @@ final class FileOperationCoordinator: ObservableObject {
         )
     }
 
+    func ejectDmg(_ info: MountedDmgInfo, from tab: BrowserTab) {
+        let mountPath = info.mountPoint.standardizedFileURL.path
+        let dmgParent = info.dmgURL.deletingLastPathComponent()
+        let fallbackDir = FileManager.default.fileExists(atPath: dmgParent.path)
+            ? dmgParent
+            : FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL
+
+        let allTabs = tabManager.tabs + tabManager.paneTabs.filter { pane in
+            !tabManager.tabs.contains(where: { $0.id == pane.id })
+        }
+        for candidate in allTabs {
+            guard let dirPath = candidate.location.directoryURL?.standardizedFileURL.path,
+                  dirPath == mountPath || dirPath.hasPrefix(mountPath + "/") else {
+                continue
+            }
+            candidate.dmgLayout = nil
+            if candidate.id != tab.id {
+                candidate.navigate(to: .directory(fallbackDir))
+            }
+        }
+
+        tab.dmgLayout = nil
+        if tabManager.tabs.count > 1 && tabManager.tabs.contains(where: { $0.id == tab.id }) {
+            tabManager.closeTab(id: tab.id, recordHistory: false)
+        } else {
+            tab.navigate(to: .directory(fallbackDir))
+        }
+
+        let volumeName = info.mountPoint.lastPathComponent
+        let dmgURL = info.dmgURL
+        Task { [weak self] in
+            await Task.detached(priority: .userInitiated) {
+                try? DmgMounter.shared.detach(dmgURL: dmgURL)
+            }.value
+            self?.showToast("已推出「\(volumeName)」")
+        }
+    }
+
     func handleDropFiles(_ urls: [URL], to destinationDirectory: URL, isCopy: Bool) {
-        if urls.isEmpty {
-            tabManager.reloadTabs(affectedDirectories: [destinationDirectory])
-            showToast("已解压并添加到「\(destinationDirectory.lastPathComponent)」")
+        let resolvedDest = FileOperations.resolveDestinationDirectory(destinationDirectory)
+        let userTrashPath = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".Trash")
+            .standardizedFileURL.path
+        if !urls.isEmpty, !isCopy, resolvedDest.standardizedFileURL.path == userTrashPath {
+            handleTrashDroppedURLs(urls)
             return
         }
+        if urls.isEmpty {
+            tabManager.reloadTabs(affectedDirectories: [resolvedDest])
+            SystemSoundFeedback.playTransferComplete()
+            showToast("已解压并添加到「\(resolvedDest.lastPathComponent)」")
+            return
+        }
+        guard confirmNonApplicationDropIfNeeded(urls: urls, destination: resolvedDest) else { return }
+        // Read-only sources (mounted DMG) always copy; conflicts ask once: replace / keep both / cancel.
+        let effectiveCopy = isCopy || sourcesAreReadOnly(urls)
+        guard let policy = resolveNameConflicts(urls: urls, destination: resolvedDest, isMove: !effectiveCopy) else { return }
         let sourceDirs = urls.map { $0.deletingLastPathComponent() }
-        if isCopy {
+        if effectiveCopy {
             let partial = LockedList<URL>()
             startBackgroundOperation(
                 title: "正在拷贝",
                 total: urls.count,
-                scopeURLs: urls + [destinationDirectory],
+                scopeURLs: urls + [resolvedDest],
                 work: { onProgress in
                     try FileOperations.copyItems(
                         urls,
-                        to: destinationDirectory,
+                        to: resolvedDest,
+                        conflictPolicy: policy,
                         onItemCompleted: { partial.append($0) },
                         onProgress: onProgress
                     )
@@ -1245,16 +1466,16 @@ final class FileOperationCoordinator: ObservableObject {
                 onSuccess: { copied in
                     guard !copied.isEmpty else { return }
                     LocalFileIndex.shared.upsert(urls: copied)
-                    self.tabManager.reloadTabs(affectedDirectories: [destinationDirectory])
+                    self.tabManager.reloadTabs(affectedDirectories: [resolvedDest])
                     self.registerCreatedUndo(urls: copied, actionName: "拷贝")
-                    SystemSoundFeedback.playCopyComplete()
-                    self.showToast("已拷贝 \(copied.count) 项到「\(destinationDirectory.lastPathComponent)」")
+                    SystemSoundFeedback.playTransferComplete()
+                    self.showToast("已拷贝 \(copied.count) 项到「\(resolvedDest.lastPathComponent)」")
                 },
                 onFailure: { error in
                     let copied = partial.snapshot()
                     if !copied.isEmpty {
                         LocalFileIndex.shared.upsert(urls: copied)
-                        self.tabManager.reloadTabs(affectedDirectories: [destinationDirectory])
+                        self.tabManager.reloadTabs(affectedDirectories: [resolvedDest])
                         self.registerCreatedUndo(urls: copied, actionName: "拷贝")
                     }
                     self.reportPartialFailure(title: "正在拷贝", completedCount: copied.count, error: error)
@@ -1265,11 +1486,12 @@ final class FileOperationCoordinator: ObservableObject {
             startBackgroundOperation(
                 title: "正在移动",
                 total: urls.count,
-                scopeURLs: urls + sourceDirs + [destinationDirectory],
+                scopeURLs: urls + sourceDirs + [resolvedDest],
                 work: { onProgress in
                     try FileOperations.moveItemsTrackingPairs(
                         urls,
-                        to: destinationDirectory,
+                        to: resolvedDest,
+                        conflictPolicy: policy,
                         onItemCompleted: { from, to in partial.append((from: from, to: to)) },
                         onProgress: onProgress
                     )
@@ -1277,15 +1499,16 @@ final class FileOperationCoordinator: ObservableObject {
                 onSuccess: { pairs in
                     guard !pairs.isEmpty else { return }
                     LocalFileIndex.shared.move(pairs: pairs)
-                    self.tabManager.reloadTabs(affectedDirectories: sourceDirs + [destinationDirectory])
+                    self.tabManager.reloadTabs(affectedDirectories: sourceDirs + [resolvedDest])
                     self.registerMoveUndo(pairs: pairs, actionName: "移动")
-                    self.showToast("已移动 \(pairs.count) 项到「\(destinationDirectory.lastPathComponent)」")
+                    SystemSoundFeedback.playTransferComplete()
+                    self.showToast("已移动 \(pairs.count) 项到「\(resolvedDest.lastPathComponent)」")
                 },
                 onFailure: { error in
                     let pairs = partial.snapshot()
                     if !pairs.isEmpty {
                         LocalFileIndex.shared.move(pairs: pairs)
-                        self.tabManager.reloadTabs(affectedDirectories: sourceDirs + [destinationDirectory])
+                        self.tabManager.reloadTabs(affectedDirectories: sourceDirs + [resolvedDest])
                         self.registerMoveUndo(pairs: pairs, actionName: "移动")
                     }
                     self.reportPartialFailure(title: "正在移动", completedCount: pairs.count, error: error)

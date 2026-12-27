@@ -58,7 +58,7 @@ struct ArchiveCompressSheet: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Label("压缩工具箱（已选 \(urls.count) 项）", systemImage: "doc.zipper")
-                    .font(.headline)
+                    .font(FiloFont.title)
                 Spacer()
             }
             .padding(14)
@@ -70,13 +70,13 @@ struct ArchiveCompressSheet: View {
                     // Format & Name Card
                     VStack(alignment: .leading, spacing: 10) {
                         Text("归档格式与名称")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(FiloFont.label)
 
                         VStack(alignment: .leading, spacing: 10) {
                             HStack(spacing: 10) {
                                 Text("格式")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.secondary)
+                                    .font(FiloFont.body)
+                                    .foregroundStyle(FiloTheme.textSecondary)
                                     .frame(width: 48, alignment: .leading)
                                 Picker("", selection: $format) {
                                     ForEach(availableFormats) { fmt in
@@ -96,8 +96,8 @@ struct ArchiveCompressSheet: View {
                             if format.supportsCompressionLevel {
                                 HStack(spacing: 10) {
                                     Text("等级")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(.secondary)
+                                        .font(FiloFont.body)
+                                        .foregroundStyle(FiloTheme.textSecondary)
                                         .frame(width: 48, alignment: .leading)
                                     Picker("", selection: $compressionLevel) {
                                         ForEach(ArchiveCompressionLevel.allCases) { lvl in
@@ -110,22 +110,22 @@ struct ArchiveCompressSheet: View {
 
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("压缩包文件名")
-                                    .font(.system(size: 11.5, weight: .medium))
-                                    .foregroundStyle(.secondary)
+                                    .font(FiloFont.label)
+                                    .foregroundStyle(FiloTheme.textSecondary)
                                 TextField("输入归档名称", text: $archiveName)
                                     .textFieldStyle(.roundedBorder)
                                     .multilineTextAlignment(.leading)
                             }
                         }
                         .padding(12)
-                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.04)))
+                        .filoCard(cornerRadius: FiloTheme.radiusCard)
                     }
 
                     // Encryption Card
                     if format.supportsEncryption {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("加密选项")
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(FiloFont.label)
 
                             VStack(alignment: .leading, spacing: 8) {
                                 Toggle("启用密码加密", isOn: $enableEncryption)
@@ -138,38 +138,38 @@ struct ArchiveCompressSheet: View {
 
                                     if !confirmPassword.isEmpty && password != confirmPassword {
                                         Text("两次输入的密码不一致")
-                                            .font(.caption)
-                                            .foregroundStyle(.red)
+                                            .font(FiloFont.caption)
+                                            .foregroundStyle(FiloTheme.statusFailed)
                                     }
 
                                     if format == .sevenZ {
                                         Toggle("加密文件名列表（AES-256，-mhe）", isOn: $encryptHeaders)
-                                            .font(.system(size: 12))
+                                            .font(FiloFont.body)
                                         Text("7-Zip 使用 AES-256 高强度加密，密码通过标准输入管道传递，不会出现在命令行参数中。")
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
+                                            .font(FiloFont.caption)
+                                            .foregroundStyle(FiloTheme.textSecondary)
                                     } else if format == .zip {
                                         if hasSevenZip {
                                             Toggle("使用 AES-256 加密（否则使用兼容访达的 ZipCrypto）", isOn: $zipUseAES256)
-                                                .font(.system(size: 12))
+                                                .font(FiloFont.body)
                                         }
                                         Text(hasSevenZip && zipUseAES256
                                              ? "提示：AES-256 加密安全性高，需使用 7-Zip / Keka / The Unarchiver 解压。"
                                              : "提示：系统内置 ZipCrypto 加密兼容访达解压，高敏感文件建议使用 7Z（AES-256）。密码通过伪终端交互传递。")
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
+                                            .font(FiloFont.caption)
+                                            .foregroundStyle(FiloTheme.textSecondary)
                                     }
                                 }
                             }
                             .padding(12)
-                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.04)))
+                            .filoCard(cornerRadius: FiloTheme.radiusCard)
                         }
                     }
 
                     // Included Items Card
                     VStack(alignment: .leading, spacing: 8) {
                         Text("包含项目")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(FiloFont.label)
 
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(urls.prefix(6), id: \.self) { url in
@@ -178,19 +178,19 @@ struct ArchiveCompressSheet: View {
                                         .resizable()
                                         .frame(width: 16, height: 16)
                                     Text(url.lastPathComponent)
-                                        .font(.system(size: 12))
+                                        .font(FiloFont.body)
                                         .lineLimit(1)
                                     Spacer()
                                 }
                             }
                             if urls.count > 6 {
                                 Text("以及另外 \(urls.count - 6) 个项目…")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .font(FiloFont.caption)
+                                    .foregroundStyle(FiloTheme.textSecondary)
                             }
                         }
                         .padding(12)
-                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.04)))
+                        .filoCard(cornerRadius: FiloTheme.radiusCard)
                     }
                 }
                 .padding(16)
@@ -202,12 +202,12 @@ struct ArchiveCompressSheet: View {
                 if isProcessing { ProgressView().controlSize(.small) }
                 if let errorMessage {
                     Text(errorMessage)
-                        .font(.caption)
-                        .foregroundStyle(.red)
+                        .font(FiloFont.caption)
+                        .foregroundStyle(FiloTheme.statusFailed)
                         .lineLimit(2)
                 }
                 Spacer()
-                Button("取消", action: onClose).filoGlassButton()
+                Button("取消", action: onClose).filoButton()
                 Button(enableEncryption && format.supportsEncryption
                        ? "加密创建 \(format.shortLabel)…"
                        : "创建 \(format.shortLabel)…") {
@@ -215,11 +215,12 @@ struct ArchiveCompressSheet: View {
                 }
                 .disabled(!canSubmit)
                 .keyboardShortcut(.defaultAction)
-                .filoGlassButton(prominent: true)
+                .filoButton(prominent: true)
             }
             .padding(12)
         }
         .frame(width: 500, height: 500)
+        .background(FiloTheme.canvas)
     }
 
     private func compress() {

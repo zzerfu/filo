@@ -65,6 +65,7 @@ private final class ActiveTextUndoMonitor: ObservableObject {
 extension Notification.Name {
     static let filoFocusSearch = Notification.Name("app.filo.focusSearch")
     static let filoEditAddressBar = Notification.Name("app.filo.editAddressBar")
+    static let filoToggleSidebar = Notification.Name("app.filo.toggleSidebar")
     static let filoOpenToolNotification = Notification.Name("app.filo.openTool")
 }
 
@@ -223,6 +224,41 @@ struct AppCommands: Commands {
             }
 
             Divider()
+
+            Menu("界面主题") {
+                ForEach(AppTheme.allCases) { theme in
+                    Button {
+                        settings.theme = theme
+                    } label: {
+                        if settings.theme == theme {
+                            Label(theme.title, systemImage: "checkmark")
+                        } else {
+                            Text(theme.title)
+                        }
+                    }
+                }
+            }
+
+            Menu("外观模式") {
+                ForEach(AppAppearanceMode.allCases) { mode in
+                    Button {
+                        settings.appearanceMode = mode
+                    } label: {
+                        if settings.appearanceMode == mode {
+                            Label(mode.title, systemImage: "checkmark")
+                        } else {
+                            Text(mode.title)
+                        }
+                    }
+                }
+            }
+
+            Divider()
+
+            Button("显示 / 隐藏边栏") {
+                NotificationCenter.default.post(name: .filoToggleSidebar, object: nil)
+            }
+            .keyboardShortcut("s", modifiers: [.command, .control])
 
             Toggle("显示标签栏", isOn: $settings.showTabBar)
             Toggle("显示路径栏", isOn: $settings.showPathBar)

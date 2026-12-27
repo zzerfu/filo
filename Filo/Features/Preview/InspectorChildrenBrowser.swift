@@ -58,11 +58,11 @@ struct InspectorChildrenBrowser: View {
             // Tree header bar
             HStack(spacing: 6) {
                 Image(systemName: rootLocation.isArchive ? "doc.zipper" : "list.bullet.indent")
-                    .font(.system(size: 11))
-                    .foregroundStyle(rootLocation.isArchive ? .orange : .secondary)
+                    .font(FiloFont.caption)
+                    .foregroundStyle(rootLocation.isArchive ? FiloTheme.accent : FiloTheme.textSecondary)
 
                 Text(rootLocation.isArchive ? "压缩包目录树" : "文件夹目录树")
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(FiloFont.label)
                     .lineLimit(1)
 
                 Spacer()
@@ -71,8 +71,8 @@ struct InspectorChildrenBrowser: View {
                     collapseAllTrigger += 1
                 } label: {
                     Image(systemName: "arrow.down.right.and.arrow.up.left")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
+                        .font(FiloFont.caption)
+                        .foregroundStyle(FiloTheme.textSecondary)
                 }
                 .buttonStyle(.plain)
                 .help("折叠全部")
@@ -81,8 +81,8 @@ struct InspectorChildrenBrowser: View {
                     onOpenLocationInMain(rootLocation)
                 } label: {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
+                        .font(FiloFont.caption)
+                        .foregroundStyle(FiloTheme.textSecondary)
                 }
                 .buttonStyle(.plain)
                 .help("在主视图打开")
@@ -91,17 +91,19 @@ struct InspectorChildrenBrowser: View {
                     globalActions.openInNewTab(rootLocation)
                 } label: {
                     Image(systemName: "plus.square.on.square")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
+                        .font(FiloFont.caption)
+                        .foregroundStyle(FiloTheme.textSecondary)
                 }
                 .buttonStyle(.plain)
                 .help("在新标签页打开")
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Color.primary.opacity(0.035))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(FiloTheme.surface)
 
-            Divider().opacity(0.45)
+            Rectangle()
+                .fill(FiloTheme.hairline)
+                .frame(height: 1)
 
             // Native AppKit recursive NSOutlineView tree
             InspectorOutlineRepresentable(
@@ -126,15 +128,15 @@ struct InspectorChildrenBrowser: View {
             HStack(spacing: 6) {
                 if !selectedItems.isEmpty {
                     Text("已选 \(selectedItems.count) 项")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .font(FiloFont.label)
+                        .foregroundStyle(FiloTheme.textSecondary)
                     Spacer()
 
                     Button {
                         globalActions.quickLook(selectedItems)
                     } label: {
                         Image(systemName: "eye")
-                            .font(.system(size: 10.5))
+                            .font(FiloFont.caption)
                     }
                     .buttonStyle(.plain)
                     .help("快速查看 (空格)")
@@ -144,7 +146,7 @@ struct InspectorChildrenBrowser: View {
                             globalActions.copyItems(selectedItems)
                         } label: {
                             Image(systemName: "doc.on.doc")
-                                .font(.system(size: 10.5))
+                                .font(FiloFont.caption)
                         }
                         .buttonStyle(.plain)
                         .help("拷贝 (⌘C)")
@@ -153,7 +155,7 @@ struct InspectorChildrenBrowser: View {
                             trashItems(selectedItems)
                         } label: {
                             Image(systemName: "trash")
-                                .font(.system(size: 10.5))
+                                .font(FiloFont.caption)
                                 .foregroundStyle(.red.opacity(0.85))
                         }
                         .buttonStyle(.plain)
@@ -165,21 +167,21 @@ struct InspectorChildrenBrowser: View {
                             globalActions.extractArchiveEntry(single)
                         } label: {
                             Image(systemName: "square.and.arrow.down")
-                                .font(.system(size: 10.5))
+                                .font(FiloFont.caption)
                         }
                         .buttonStyle(.plain)
                         .help("导出此文件…")
                     }
                 } else {
                     Text("\(rootCount) 个顶层项 · 点 ▸ 逐层展开 · 空格预览")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.tertiary)
+                        .font(FiloFont.caption)
+                        .foregroundStyle(FiloTheme.textTertiary)
                     Spacer()
                 }
             }
             .padding(.horizontal, 10)
             .frame(height: 24)
-            .background(Color.primary.opacity(0.025))
+            .background(FiloTheme.surfaceSubtle)
         }
         .alert("操作未完成", isPresented: Binding(
             get: { inlineError != nil },
@@ -196,6 +198,7 @@ struct InspectorChildrenBrowser: View {
         guard !urls.isEmpty else { return }
         do {
             try FileOperations.trashItems(urls)
+            SystemSoundFeedback.playMoveToTrash()
             selectedItems = []
             reloadTrigger += 1
             onRefreshMainBrowser()
@@ -285,10 +288,11 @@ private struct InspectorOutlineRepresentable: NSViewRepresentable {
             coordinator.collapseAll()
         }
 
-        if let renameID = pendingRenameID {
+        if let renameID = pendingRenameID, coordinator.queuedRenameID != renameID {
+            coordinator.queuedRenameID = renameID
             DispatchQueue.main.async {
-                coordinator.startInlineRename(itemID: renameID)
                 self.pendingRenameID = nil
+                coordinator.beginDeferredInlineRename(itemID: renameID)
             }
         }
     }
@@ -305,6 +309,7 @@ private struct InspectorOutlineRepresentable: NSViewRepresentable {
         private var expandedIDs: Set<String> = []
         private var nodesByID: [String: FileTreeNode] = [:]
         private var isSyncingSelection = false
+        var queuedRenameID: String?
         private var renamingItemID: String?
         private var draggedItems: [FileItem] = []
         private var promiseMap: [String: (archiveURL: URL, innerPath: String, fileName: String)] = [:]
@@ -594,7 +599,9 @@ private struct InspectorOutlineRepresentable: NSViewRepresentable {
                 if !remaining.isEmpty {
                     let urls = remaining.compactMap(\.url)
                     if !urls.isEmpty {
-                        try? FileOperations.trashItems(urls)
+                        if (try? FileOperations.trashItems(urls)) != nil {
+                            SystemSoundFeedback.playMoveToTrash()
+                        }
                         parent.onRefreshMainBrowser()
                         parent.onRequestReload()
                     }
@@ -719,7 +726,14 @@ private struct InspectorOutlineRepresentable: NSViewRepresentable {
 
         // MARK: - Inline Rename
 
-        func startInlineRename(itemID: String) {
+        func beginDeferredInlineRename(itemID: String) {
+            if queuedRenameID == itemID {
+                queuedRenameID = nil
+            }
+            startInlineRename(itemID: itemID, attempt: 0)
+        }
+
+        func startInlineRename(itemID: String, attempt: Int = 0) {
             guard let outlineView,
                   let node = nodesByID[itemID],
                   node.item.url != nil else {
@@ -727,13 +741,39 @@ private struct InspectorOutlineRepresentable: NSViewRepresentable {
             }
             let row = outlineView.row(forItem: node)
             guard row >= 0 else { return }
-            outlineView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            let targetIndexes = IndexSet(integer: row)
+            if outlineView.selectedRowIndexes != targetIndexes {
+                isSyncingSelection = true
+                outlineView.selectRowIndexes(targetIndexes, byExtendingSelection: false)
+                isSyncingSelection = false
+            }
             outlineView.scrollRowToVisible(row)
+            outlineView.layoutSubtreeIfNeeded()
             guard let cell = outlineView.view(atColumn: 0, row: row, makeIfNecessary: true) as? TreeCellView else {
+                if attempt < 3 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
+                        self?.startInlineRename(itemID: itemID, attempt: attempt + 1)
+                    }
+                }
                 return
+            }
+            if renamingItemID == itemID,
+               let editor = cell.textField?.currentEditor(),
+               outlineView.window?.firstResponder === editor {
+                return
+            }
+            if let window = outlineView.window, !window.isKeyWindow {
+                window.makeKey()
             }
             renamingItemID = itemID
             cell.beginEditing(item: node.item)
+            let focused = (cell.textField?.currentEditor() != nil
+                && outlineView.window?.firstResponder === cell.textField?.currentEditor())
+            if !focused && attempt < 3 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                    self?.startInlineRename(itemID: itemID, attempt: attempt + 1)
+                }
+            }
         }
 
         func controlTextDidEndEditing(_ obj: Notification) {
@@ -842,6 +882,7 @@ private struct InspectorOutlineRepresentable: NSViewRepresentable {
                         } else {
                             _ = try FileOperations.copyItems(urls, to: dest)
                         }
+                        SystemSoundFeedback.playTransferComplete()
                         self.parent.onRefreshMainBrowser()
                         self.reloadNode(nil)
                     } catch {
@@ -855,6 +896,7 @@ private struct InspectorOutlineRepresentable: NSViewRepresentable {
                     do {
                         _ = try FileOperations.moveItems(urls, to: dest)
                         FileClipboard.shared.clearCutState()
+                        SystemSoundFeedback.playTransferComplete()
                         self.parent.onRefreshMainBrowser()
                         self.reloadNode(nil)
                     } catch {
@@ -867,6 +909,7 @@ private struct InspectorOutlineRepresentable: NSViewRepresentable {
                     guard !urls.isEmpty else { return }
                     do {
                         _ = try FileOperations.duplicateItems(urls)
+                        SystemSoundFeedback.playTransferComplete()
                         self.parent.onRefreshMainBrowser()
                         self.reloadNode(targetNode?.parent)
                     } catch {
@@ -879,6 +922,7 @@ private struct InspectorOutlineRepresentable: NSViewRepresentable {
                     guard !urls.isEmpty else { return }
                     do {
                         try FileOperations.trashItems(urls)
+                        SystemSoundFeedback.playMoveToTrash()
                         self.parent.onRefreshMainBrowser()
                         self.parent.onRequestReload()
                     } catch {

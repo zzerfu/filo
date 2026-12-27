@@ -35,7 +35,12 @@ struct MainWindowView: View {
     @State private var infoItem: FileItem?
     @State private var activeToolSheet: ActiveToolSheet?
     @State private var showingLayoutPopover = false
+    @State private var showSidebar = true
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @State private var sidebarWidth: CGFloat = DesignTokens.sidebarIdealWidth
+    @State private var sidebarDragOriginWidth: CGFloat?
+    @State private var inspectorWidth: CGFloat = DesignTokens.inspectorIdealWidth
+    @State private var inspectorDragOriginWidth: CGFloat?
     @State private var isSearchExpanded = false
     @FocusState private var isSearchFocused: Bool
     @State private var addressBarToggleRequest: (tabID: UUID, nonce: Int)?
@@ -65,141 +70,19 @@ struct MainWindowView: View {
     }
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
-            SidebarView(
-                tabManager: tabManager,
-                settings: settings,
-                scopeManager: scopeManager,
-                onOpenInNewTab: { location in
-                    _ = tabManager.openNewTab(at: location)
-                },
-                onRequestAuthorizeFolder: { fileOps.authorizeFolder(in: activeTab) },
-                onDropFiles: fileOps.handleDropFiles,
-                onTrashDroppedFiles: fileOps.handleTrashDroppedURLs,
-                onOpenDesktopOrganizer: { anchor in
-                    presentDesktopOrganizerBubble(from: anchor)
-                },
-                onOpenNetworkConnect: { anchor in
-                    presentNetworkConnectBubble(from: anchor)
-                },
-                onOpenLightningSearch: { anchor in
-                    LightningSearchPanelController.shared.toggle(from: anchor)
-                },
-                onToggleFloatingShelf: { FloatingShelfController.shared.toggle(pinned: true) },
-                onImportFinderFavorites: importFinderFavorites,
-                onFavoritesChanged: { msg in fileOps.showToast(msg) }
-            )
-        } detail: {
-            let tabBarOverlayHeight: CGFloat = settings.showTabBar
-                ? (DesignTokens.tabBarHeight + DesignTokens.tabBarTopPadding + DesignTokens.tabBarBottomPadding)
-                : 0
-
-            ZStack(alignment: .top) {
-                SplitWorkspaceContainer(
-                    tabManager: tabManager,
-                    topOverlayInset: tabBarOverlayHeight
-                ) { paneTab, _, isActive, paneTopInset in
-                    BrowserPaneView(
-                        tab: paneTab,
-                        settings: settings,
-                        clipboard: clipboard,
-                        topOverlayInset: paneTopInset,
-                        isSplitMode: tabManager.splitLayout != .single,
-                        isActivePane: isActive,
-                        addressBarToggleRequest: addressBarToggleRequest,
-                        actions: makeBrowserActions(for: paneTab),
-                        onRequestAuthorizeFolder: { fileOps.authorizeFolder(in: paneTab) }
-                    )
-                }
-
-                if settings.showTabBar {
-                    TabBarView(
-                        tabManager: tabManager,
-                        settings: settings,
-                        onDropFilesToTab: fileOps.handleDropFiles
-                    )
-                }
+        Group {
+            if settings.theme == .liquidGlass {
+                liquidGlassShell
+            } else {
+                duoGitShell
             }
-            .inspector(isPresented: $settings.showPreviewInspector) {
-                PreviewInspectorView(
-                    tab: activeTab,
-                    actions: makeBrowserActions(for: activeTab)
-                )
-                .inspectorColumnWidth(
-                    min: DesignTokens.inspectorMinWidth,
-                    ideal: DesignTokens.inspectorIdealWidth,
-                    max: DesignTokens.inspectorMaxWidth
-                )
-            }
-            .animation(DesignTokens.springSilk, value: settings.showPreviewInspector)
-            .animation(DesignTokens.springBouncy, value: settings.showTabBar)
-            .animation(DesignTokens.springBouncy, value: tabManager.splitLayout)
-            .animation(DesignTokens.springBouncy, value: fileOps.activeOperations.count)
-            .animation(DesignTokens.springBouncy, value: fileOps.statusToast != nil)
-            .overlay(alignment: .bottom) {
-                VStack(spacing: 8) {
-                    if fileOps.activeOperations.count > 3 {
-                        Text("另有 \(fileOps.activeOperations.count - 3) 个后台任务正在进行…")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .filoGlassCapsule(interactive: false)
-                    }
-
-                    ForEach(fileOps.activeOperations.suffix(3)) { progress in
-                        HStack(spacing: 10) {
-                            if progress.total > 1 {
-                                ProgressView(value: Double(progress.completed), total: Double(progress.total))
-                                    .progressViewStyle(.linear)
-                                    .frame(width: 96)
-                            } else {
-                                ProgressView()
-                                    .controlSize(.small)
-                            }
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text("\(progress.title)（\(progress.completed)/\(progress.total)）")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                if !progress.currentName.isEmpty {
-                                    Text(progress.currentName)
-                                        .font(.system(size: 10.5))
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                        .frame(maxWidth: 180, alignment: .leading)
-                                }
-                            }
-                            Button("取消") {
-                                progress.onCancel()
-                            }
-                            .controlSize(.small)
-                            .filoGlassButton()
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .filoGlassCapsule(interactive: true)
-                        .transition(.opacity.combined(with: .move(edge: .bottom)))
-                    }
-
-                    if let toast = fileOps.statusToast {
-                        Text(toast)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(.primary)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 7)
-                            .filoGlassCapsule(interactive: false)
-                            .transition(.opacity.combined(with: .move(edge: .bottom)))
-                    }
-                }
-                .padding(.bottom, 58)
-            }
-        }
-        .navigationTitle(activeTab.title)
-        .toolbar {
-            toolbarContent
         }
         .onAppear {
+            settings.appearanceMode.apply()
             wireGlobalControllers()
+        }
+        .onChange(of: settings.appearanceMode) { _, newMode in
+            newMode.apply()
         }
         .onReceive(NotificationCenter.default.publisher(for: .filoFocusSearch)) { _ in
             expandSearch()
@@ -207,13 +90,16 @@ struct MainWindowView: View {
         .onReceive(NotificationCenter.default.publisher(for: .filoEditAddressBar)) { _ in
             toggleAddressBarForActiveTab()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .filoToggleSidebar)) { _ in
+            toggleSidebar()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .filoOpenToolNotification)) { notif in
             guard let kind = notif.object as? String else { return }
             handleToolCommand(kind)
         }
         .onChange(of: activeTab.searchQuery) { _, newValue in
             if !newValue.isEmpty && !isSearchExpanded {
-                withAnimation(DesignTokens.springBouncy) {
+                withAnimation(DesignTokens.springSnappy) {
                     isSearchExpanded = true
                 }
             }
@@ -254,7 +140,792 @@ struct MainWindowView: View {
         } message: {
             Text(fileOps.alertMessage ?? "")
         }
-        .background(WindowFrameObserver(settings: settings))
+        .background(WindowFrameObserver(settings: settings, theme: settings.theme))
+        .tint(settings.theme == .duoGit ? FiloTheme.accent : nil)
+    }
+
+    // MARK: - DuoGit Borderless Card Shell
+
+    private var duoGitShell: some View {
+        HStack(spacing: 0) {
+            // Left: Seamless borderless Finder sidebar directly on --bg-app
+            if showSidebar {
+                SidebarView(
+                    tabManager: tabManager,
+                    settings: settings,
+                    scopeManager: scopeManager,
+                    onToggleSidebar: toggleSidebar,
+                    onOpenInNewTab: { location in
+                        _ = tabManager.openNewTab(at: location)
+                    },
+                    onRequestAuthorizeFolder: { fileOps.authorizeFolder(in: activeTab) },
+                    onDropFiles: fileOps.handleDropFiles,
+                    onTrashDroppedFiles: fileOps.handleTrashDroppedURLs,
+                    onOpenDesktopOrganizer: { anchor in
+                        presentDesktopOrganizerBubble(from: anchor)
+                    },
+                    onOpenNetworkConnect: { anchor in
+                        presentNetworkConnectBubble(from: anchor)
+                    },
+                    onOpenLightningSearch: { anchor in
+                        LightningSearchPanelController.shared.toggle(from: anchor)
+                    },
+                    onToggleFloatingShelf: { FloatingShelfController.shared.toggle(pinned: true) },
+                    onImportFinderFavorites: importFinderFavorites,
+                    onFavoritesChanged: { msg in fileOps.showToast(msg) }
+                )
+                .frame(width: sidebarWidth)
+                .transition(.move(edge: .leading).combined(with: .opacity))
+
+                SeamlessPaneResizeHandle(
+                    width: 8,
+                    onDragDelta: { delta in
+                        let origin = sidebarDragOriginWidth ?? sidebarWidth
+                        if sidebarDragOriginWidth == nil { sidebarDragOriginWidth = origin }
+                        sidebarWidth = min(max(DesignTokens.sidebarMinWidth, origin + delta), DesignTokens.sidebarMaxWidth)
+                    },
+                    onDragEnd: { sidebarDragOriginWidth = nil }
+                )
+            }
+
+            // Right: Unified header + workspace card(s) + optional preview inspector card on --bg-app
+            VStack(spacing: 0) {
+                unifiedHeader
+
+                HStack(spacing: 0) {
+                    workspaceArea
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    if settings.showPreviewInspector {
+                        SeamlessPaneResizeHandle(
+                            width: 10,
+                            onDragDelta: { delta in
+                                let origin = inspectorDragOriginWidth ?? inspectorWidth
+                                if inspectorDragOriginWidth == nil { inspectorDragOriginWidth = origin }
+                                inspectorWidth = min(max(DesignTokens.inspectorMinWidth, origin - delta), DesignTokens.inspectorMaxWidth)
+                            },
+                            onDragEnd: { inspectorDragOriginWidth = nil }
+                        )
+
+                        PreviewInspectorView(
+                            tab: activeTab,
+                            actions: makeBrowserActions(for: activeTab)
+                        )
+                        .frame(width: inspectorWidth)
+                        .frame(maxHeight: .infinity)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
+                }
+                .padding(.leading, showSidebar ? 4 : 14)
+                .padding(.trailing, 14)
+                .padding(.bottom, 14)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .ignoresSafeArea(.container, edges: .top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(FiloTheme.canvas)
+        .navigationTitle("")
+        .overlay(alignment: .bottom) {
+            floatingToastAndProgressOverlay
+        }
+        .animation(DesignTokens.springSilk, value: showSidebar)
+        .animation(DesignTokens.springSilk, value: settings.showPreviewInspector)
+        .animation(DesignTokens.springBouncy, value: settings.showTabBar)
+        .animation(DesignTokens.springBouncy, value: tabManager.splitLayout)
+        .animation(DesignTokens.springBouncy, value: fileOps.activeOperations.count)
+        .animation(DesignTokens.springBouncy, value: fileOps.statusToast != nil)
+    }
+
+    // MARK: - macOS 26 Liquid Glass Native Shell
+
+    private var liquidGlassShell: some View {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
+            SidebarView(
+                tabManager: tabManager,
+                settings: settings,
+                scopeManager: scopeManager,
+                onToggleSidebar: toggleSidebar,
+                onOpenInNewTab: { location in
+                    _ = tabManager.openNewTab(at: location)
+                },
+                onRequestAuthorizeFolder: { fileOps.authorizeFolder(in: activeTab) },
+                onDropFiles: fileOps.handleDropFiles,
+                onTrashDroppedFiles: fileOps.handleTrashDroppedURLs,
+                onOpenDesktopOrganizer: { anchor in
+                    presentDesktopOrganizerBubble(from: anchor)
+                },
+                onOpenNetworkConnect: { anchor in
+                    presentNetworkConnectBubble(from: anchor)
+                },
+                onOpenLightningSearch: { anchor in
+                    LightningSearchPanelController.shared.toggle(from: anchor)
+                },
+                onToggleFloatingShelf: { FloatingShelfController.shared.toggle(pinned: true) },
+                onImportFinderFavorites: importFinderFavorites,
+                onFavoritesChanged: { msg in fileOps.showToast(msg) }
+            )
+        } detail: {
+            let tabBarOverlayHeight: CGFloat = settings.showTabBar
+                ? (DesignTokens.liquidGlassTabBarHeight + DesignTokens.tabBarTopPadding + DesignTokens.tabBarBottomPadding)
+                : 0
+
+            ZStack(alignment: .top) {
+                SplitWorkspaceContainer(
+                    tabManager: tabManager,
+                    topOverlayInset: tabBarOverlayHeight,
+                    theme: .liquidGlass
+                ) { paneTab, _, isActive, paneTopInset in
+                    BrowserPaneView(
+                        tab: paneTab,
+                        settings: settings,
+                        clipboard: clipboard,
+                        topOverlayInset: paneTopInset,
+                        isSplitMode: tabManager.splitLayout != .single,
+                        isActivePane: isActive,
+                        embeddedInCard: false,
+                        addressBarToggleRequest: addressBarToggleRequest,
+                        actions: makeBrowserActions(for: paneTab),
+                        onRequestAuthorizeFolder: { fileOps.authorizeFolder(in: paneTab) }
+                    )
+                }
+
+                if settings.showTabBar {
+                    TabBarView(
+                        tabManager: tabManager,
+                        settings: settings,
+                        embeddedInCard: false,
+                        onDropFilesToTab: fileOps.handleDropFiles
+                    )
+                }
+            }
+            .inspector(isPresented: $settings.showPreviewInspector) {
+                PreviewInspectorView(
+                    tab: activeTab,
+                    actions: makeBrowserActions(for: activeTab)
+                )
+                .inspectorColumnWidth(
+                    min: DesignTokens.inspectorMinWidth,
+                    ideal: DesignTokens.inspectorIdealWidth,
+                    max: DesignTokens.inspectorMaxWidth
+                )
+            }
+            .animation(DesignTokens.springSilk, value: settings.showPreviewInspector)
+            .animation(DesignTokens.springBouncy, value: settings.showTabBar)
+            .animation(DesignTokens.springBouncy, value: tabManager.splitLayout)
+            .animation(DesignTokens.springBouncy, value: fileOps.activeOperations.count)
+            .animation(DesignTokens.springBouncy, value: fileOps.statusToast != nil)
+            .overlay(alignment: .bottom) {
+                liquidGlassToastAndProgressOverlay
+            }
+        }
+        .navigationTitle(activeTab.title)
+        .toolbar {
+            liquidGlassToolbarContent
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var liquidGlassToolbarContent: some ToolbarContent {
+        ToolbarItemGroup(placement: .navigation) {
+            ControlGroup {
+                Button {
+                    activeTab.goBack()
+                } label: {
+                    Label("返回", systemImage: "chevron.left")
+                }
+                .disabled(!activeTab.canGoBack)
+                .help("返回 (⌘[)")
+
+                Button {
+                    activeTab.goForward()
+                } label: {
+                    Label("前进", systemImage: "chevron.right")
+                }
+                .disabled(!activeTab.canGoForward)
+                .help("前进 (⌘])")
+            }
+            .controlGroupStyle(.navigation)
+        }
+
+        ToolbarItemGroup(placement: .primaryAction) {
+            Picker("视图", selection: $settings.viewMode) {
+                ForEach(ViewMode.allCases) { mode in
+                    Label(mode.title, systemImage: mode.systemImage)
+                        .tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .help("切换列表 / 图标视图")
+        }
+
+        if #available(macOS 26.0, *) {
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+        }
+
+        ToolbarItemGroup(placement: .primaryAction) {
+            Button {
+                showingLayoutPopover.toggle()
+            } label: {
+                Label("分屏布局", systemImage: tabManager.splitLayout == .single ? "rectangle.split.2x1" : "rectangle.split.2x2.fill")
+            }
+            .help("分屏布局（12 种）")
+            .popover(isPresented: $showingLayoutPopover, arrowEdge: .bottom) {
+                SplitLayoutPickerPopover(selectedLayout: $tabManager.splitLayout) {
+                    showingLayoutPopover = false
+                }
+            }
+
+            Menu {
+                toolsMenuItems
+            } label: {
+                Label("工具箱", systemImage: "wrench.and.screwdriver")
+            }
+            .help("内置文件工具箱")
+        }
+
+        if #available(macOS 26.0, *) {
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+        }
+
+        ToolbarItemGroup(placement: .primaryAction) {
+            Menu {
+                sortMenuItems
+            } label: {
+                Label("排序", systemImage: "arrow.up.arrow.down")
+            }
+            .help("排序方式")
+
+            Menu {
+                moreMenuItems
+            } label: {
+                Label("操作", systemImage: "ellipsis.circle")
+            }
+            .help("更多操作")
+        }
+
+        if #available(macOS 26.0, *) {
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+        }
+
+        ToolbarItem(placement: .primaryAction) {
+            Button {
+                settings.showPreviewInspector.toggle()
+            } label: {
+                Label("预览检查器", systemImage: "sidebar.trailing")
+            }
+            .help("显示/隐藏预览栏 (⇧⌘P)")
+        }
+
+        if #available(macOS 26.0, *) {
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+        }
+
+        ToolbarItem(placement: .primaryAction) {
+            ExpandingToolbarSearch(
+                text: Binding(
+                    get: { activeTab.searchQuery },
+                    set: { activeTab.updateSearch(query: $0) }
+                ),
+                isExpanded: $isSearchExpanded,
+                isFocused: $isSearchFocused,
+                theme: .liquidGlass,
+                onExpand: expandSearch,
+                onCollapse: collapseSearch
+            )
+        }
+    }
+
+    private var liquidGlassToastAndProgressOverlay: some View {
+        VStack(spacing: 8) {
+            if fileOps.activeOperations.count > 3 {
+                Text("另有 \(fileOps.activeOperations.count - 3) 个后台任务正在进行…")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .filoGlassCapsule(interactive: false)
+            }
+
+            ForEach(fileOps.activeOperations.suffix(3)) { progress in
+                HStack(spacing: 10) {
+                    if progress.total > 1 {
+                        ProgressView(value: Double(progress.completed), total: Double(progress.total))
+                            .progressViewStyle(.linear)
+                            .frame(width: 96)
+                    } else {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("\(progress.title)（\(progress.completed)/\(progress.total)）")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        if !progress.currentName.isEmpty {
+                            Text(progress.currentName)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .frame(maxWidth: 180, alignment: .leading)
+                        }
+                    }
+                    Button("取消") {
+                        progress.onCancel()
+                    }
+                    .controlSize(.small)
+                    .filoGlassButton()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .filoGlassCapsule(interactive: true)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+
+            if let toast = fileOps.statusToast {
+                Text(toast)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .filoGlassCapsule(interactive: false)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+        }
+        .padding(.bottom, 58)
+    }
+
+    // MARK: - Unified DuoGit × Finder Header (Borderless on --bg-app)
+
+    private var unifiedHeader: some View {
+        ZStack {
+            WindowDragArea()
+
+            HStack(spacing: 10) {
+                // When sidebar is hidden, reserve space for macOS traffic lights + sidebar toggle
+                if !showSidebar {
+                    Color.clear.frame(width: 72, height: 1)
+                    Button(action: toggleSidebar) {
+                        Image(systemName: "sidebar.leading")
+                            .font(.system(size: 13.5, weight: .medium))
+                    }
+                    .buttonStyle(FiloHeaderButtonStyle())
+                    .help("显示边栏 (⌃⌘S)")
+                }
+
+                // Back / Forward navigation pair
+                HStack(spacing: 2) {
+                    Button { activeTab.goBack() } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 12, weight: .semibold))
+                            .frame(width: 26, height: 28)
+                    }
+                    .buttonStyle(FiloHeaderButtonStyle())
+                    .disabled(!activeTab.canGoBack)
+                    .help("返回 (⌘[)")
+
+                    Button { activeTab.goForward() } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .frame(width: 26, height: 28)
+                    }
+                    .buttonStyle(FiloHeaderButtonStyle())
+                    .disabled(!activeTab.canGoForward)
+                    .help("前进 (⌘])")
+                }
+
+                // Current folder title + quiet item count (DuoGit header hierarchy)
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Text(activeTab.title)
+                        .font(FiloFont.headerTitle)
+                        .foregroundStyle(FiloTheme.textPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text("\(activeTab.displayedItems.count)")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(FiloTheme.textTertiary)
+                        .monospacedDigit()
+                }
+                .allowsHitTesting(false)
+
+                Spacer(minLength: 12)
+
+                // Right cluster: DuoGit segmented view toggle + quiet icon buttons + expanding search
+                HStack(spacing: 6) {
+                    viewModeSegment
+
+                    Button {
+                        showingLayoutPopover.toggle()
+                    } label: {
+                        Image(systemName: tabManager.splitLayout == .single ? "rectangle.split.2x1" : "rectangle.split.2x2.fill")
+                            .font(.system(size: 13, weight: .medium))
+                    }
+                    .buttonStyle(FiloHeaderButtonStyle(isActive: tabManager.splitLayout != .single))
+                    .help("分屏布局（12 种）")
+                    .popover(isPresented: $showingLayoutPopover, arrowEdge: .bottom) {
+                        SplitLayoutPickerPopover(selectedLayout: $tabManager.splitLayout) {
+                            showingLayoutPopover = false
+                        }
+                    }
+
+                    toolsMenuButton
+                    sortMenuButton
+                    moreMenuButton
+
+                    Button {
+                        withAnimation(DesignTokens.springSilk) {
+                            settings.showPreviewInspector.toggle()
+                        }
+                    } label: {
+                        Image(systemName: "sidebar.trailing")
+                            .font(.system(size: 13.5, weight: .medium))
+                    }
+                    .buttonStyle(FiloHeaderButtonStyle(isActive: settings.showPreviewInspector))
+                    .help("显示/隐藏预览栏 (⇧⌘P)")
+
+                    ExpandingToolbarSearch(
+                        text: Binding(
+                            get: { activeTab.searchQuery },
+                            set: { activeTab.updateSearch(query: $0) }
+                        ),
+                        isExpanded: $isSearchExpanded,
+                        isFocused: $isSearchFocused,
+                        theme: .duoGit,
+                        onExpand: expandSearch,
+                        onCollapse: collapseSearch
+                    )
+                }
+            }
+            .padding(.leading, showSidebar ? 4 : 14)
+            .padding(.trailing, 14)
+        }
+        .frame(height: DesignTokens.headerHeight)
+    }
+
+    /// DuoGit `.dg-segment` view switcher (List / Icon) on `--bg-track` with crisp active card pill.
+    private var viewModeSegment: some View {
+        HStack(spacing: 2) {
+            ForEach(ViewMode.allCases) { mode in
+                let isSelected = settings.viewMode == mode
+                Button {
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        settings.viewMode = mode
+                    }
+                } label: {
+                    Image(systemName: mode.systemImage)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(isSelected ? FiloTheme.accent : FiloTheme.textSecondary)
+                        .frame(width: 28, height: 24)
+                        .background(
+                            RoundedRectangle(cornerRadius: FiloTheme.radiusChip, style: .continuous)
+                                .fill(isSelected ? FiloTheme.surface : Color.clear)
+                                .shadow(color: isSelected ? FiloTheme.shadowCard : .clear, radius: 1.5, y: 1)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(mode == .list ? "作为列表 (⌘2)" : "作为图标 (⌘1)")
+            }
+        }
+        .padding(3)
+        .background(
+            RoundedRectangle(cornerRadius: FiloTheme.radiusControl, style: .continuous)
+                .fill(FiloTheme.track)
+        )
+    }
+
+    @ViewBuilder
+    private var toolsMenuItems: some View {
+        Button("闪电搜索…", systemImage: "bolt.circle") {
+            LightningSearchPanelController.shared.toggle()
+        }
+        Divider()
+        Button("批量重命名…", systemImage: "textformat.abc") {
+            openBatchRenameTool(items: activeTab.selectedItems)
+        }
+        Button("压缩…", systemImage: "doc.zipper") {
+            openCompressTool(items: activeTab.selectedItems)
+        }
+        Button("解析 payload.bin…", systemImage: "cpu") {
+            openPayloadParserTool(items: activeTab.selectedItems)
+        }
+        Divider()
+        Button("文件夹对比与同步…", systemImage: "arrow.left.arrow.right.square") {
+            openFolderCompareTool(items: activeTab.selectedItems)
+        }
+        Button("自定义文件夹图标…", systemImage: "folder.badge.gearshape") {
+            openCustomFolderIconTool(items: activeTab.selectedItems)
+        }
+        Button("桌面收纳…", systemImage: "square.grid.3x3.topleft.filled") {
+            presentDesktopOrganizerBubble(from: nil)
+        }
+        Divider()
+        Button("文件浮窗与暂存区", systemImage: "tray.2") {
+            FloatingShelfController.shared.toggle(pinned: true)
+        }
+        Button("剪贴板粘贴为文件", systemImage: "doc.on.clipboard") {
+            pasteClipboardToFile()
+        }
+        Divider()
+        Button("连接网络位置…", systemImage: "externaldrive.connected.to.line.below") {
+            presentNetworkConnectBubble(from: nil)
+        }
+        Button("导入访达收藏", systemImage: "square.and.arrow.down") {
+            importFinderFavorites()
+        }
+    }
+
+    @ViewBuilder
+    private var sortMenuItems: some View {
+        ForEach(SortField.allCases) { field in
+            Button {
+                settings.toggleSort(for: field)
+            } label: {
+                HStack {
+                    Text(field.title)
+                    if settings.sortField == field {
+                        Image(systemName: settings.sortOrder == .ascending ? "chevron.up" : "chevron.down")
+                    }
+                }
+            }
+        }
+        Divider()
+        Toggle("将文件夹保留在顶部", isOn: $settings.foldersFirst)
+    }
+
+    @ViewBuilder
+    private var moreMenuItems: some View {
+        Button("新建文件夹", systemImage: "folder.badge.plus") {
+            fileOps.createNewFolder(in: activeTab)
+        }
+        .disabled(!activeTab.location.isDirectory)
+
+        Button("新建文件", systemImage: "doc.badge.plus") {
+            fileOps.createNewFile(in: activeTab, preferredName: "未命名文件.txt", contents: "")
+        }
+        .disabled(!activeTab.location.isDirectory)
+
+        Button("在新标签页中打开当前目录", systemImage: "plus.square.on.square") {
+            _ = tabManager.openNewTab(at: activeTab.location)
+        }
+
+        Divider()
+
+        Button("显示简介", systemImage: "info.circle") {
+            showInfo(items: activeTab.selectedItems, in: activeTab)
+        }
+
+        if let dir = activeTab.location.directoryURL {
+            Button("在访达中显示当前目录", systemImage: "folder") {
+                FileOperations.revealInFinder([dir])
+            }
+        }
+
+        Divider()
+
+        Menu("界面主题") {
+            ForEach(AppTheme.allCases) { theme in
+                Button {
+                    settings.theme = theme
+                } label: {
+                    HStack {
+                        Text(theme.title)
+                        if settings.theme == theme {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+            }
+        }
+
+        Divider()
+
+        Toggle("显示隐藏文件", isOn: $settings.showHiddenFiles)
+        Toggle("显示标签栏", isOn: $settings.showTabBar)
+        Toggle("显示路径栏", isOn: $settings.showPathBar)
+        Toggle("显示状态栏", isOn: $settings.showStatusBar)
+
+        Divider()
+
+        Button("授权新文件夹…", systemImage: "lock.open") {
+            fileOps.authorizeFolder(in: activeTab)
+        }
+    }
+
+    private var toolsMenuButton: some View {
+        Menu {
+            toolsMenuItems
+        } label: {
+            HeaderMenuIconLabel(systemName: "wrench.and.screwdriver", size: 12.5)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("内置文件工具箱")
+    }
+
+    private var sortMenuButton: some View {
+        Menu {
+            sortMenuItems
+        } label: {
+            HeaderMenuIconLabel(systemName: "arrow.up.arrow.down", size: 12.5)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("排序方式")
+    }
+
+    private var moreMenuButton: some View {
+        Menu {
+            moreMenuItems
+        } label: {
+            HeaderMenuIconLabel(systemName: "ellipsis.circle", size: 13.5)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("更多操作")
+    }
+
+    // MARK: - Unified Workspace Area (Single Seamless Card or Split Grid)
+
+    @ViewBuilder
+    private var workspaceArea: some View {
+        if tabManager.splitLayout == .single {
+            let primaryTab = tabManager.primarySelectedTab
+            VStack(spacing: 0) {
+                if settings.showTabBar {
+                    TabBarView(
+                        tabManager: tabManager,
+                        settings: settings,
+                        embeddedInCard: true,
+                        onDropFilesToTab: fileOps.handleDropFiles
+                    )
+                    Rectangle()
+                        .fill(FiloTheme.hairline)
+                        .frame(height: 1)
+                }
+
+                BrowserPaneView(
+                    tab: primaryTab,
+                    settings: settings,
+                    clipboard: clipboard,
+                    topOverlayInset: 0,
+                    isSplitMode: false,
+                    isActivePane: true,
+                    embeddedInCard: true,
+                    addressBarToggleRequest: addressBarToggleRequest,
+                    actions: makeBrowserActions(for: primaryTab),
+                    onRequestAuthorizeFolder: { fileOps.authorizeFolder(in: primaryTab) }
+                )
+            }
+            .clipShape(RoundedRectangle(cornerRadius: FiloTheme.radiusCard, style: .continuous))
+            .filoCard(cornerRadius: FiloTheme.radiusCard)
+        } else {
+            VStack(spacing: 10) {
+                if settings.showTabBar {
+                    TabBarView(
+                        tabManager: tabManager,
+                        settings: settings,
+                        embeddedInCard: false,
+                        onDropFilesToTab: fileOps.handleDropFiles
+                    )
+                }
+
+                SplitWorkspaceContainer(
+                    tabManager: tabManager,
+                    topOverlayInset: 0,
+                    theme: .duoGit
+                ) { paneTab, _, isActive, _ in
+                    BrowserPaneView(
+                        tab: paneTab,
+                        settings: settings,
+                        clipboard: clipboard,
+                        topOverlayInset: 0,
+                        isSplitMode: true,
+                        isActivePane: isActive,
+                        embeddedInCard: false,
+                        addressBarToggleRequest: addressBarToggleRequest,
+                        actions: makeBrowserActions(for: paneTab),
+                        onRequestAuthorizeFolder: { fileOps.authorizeFolder(in: paneTab) }
+                    )
+                }
+            }
+        }
+    }
+
+    // MARK: - Floating Progress & Toasts
+
+    private var floatingToastAndProgressOverlay: some View {
+        VStack(spacing: 10) {
+            if fileOps.activeOperations.count > 3 {
+                Text("另有 \(fileOps.activeOperations.count - 3) 个后台任务正在进行…")
+                    .font(FiloFont.caption)
+                    .foregroundStyle(FiloTheme.textSecondary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .filoCapsule()
+            }
+
+            ForEach(fileOps.activeOperations.suffix(3)) { progress in
+                HStack(alignment: .center, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Text(progress.title)
+                                .font(FiloFont.body.weight(.semibold))
+                                .foregroundStyle(FiloTheme.textPrimary)
+                                .lineLimit(1)
+                            Spacer(minLength: 8)
+                            Text("\(progress.completed)/\(progress.total)")
+                                .font(FiloFont.label)
+                                .foregroundStyle(FiloTheme.textSecondary)
+                                .monospacedDigit()
+                        }
+
+                        if progress.total > 1 {
+                            ProgressView(value: Double(progress.completed), total: Double(progress.total))
+                                .progressViewStyle(.linear)
+                                .tint(FiloTheme.accent)
+                        } else {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(FiloTheme.accent)
+                        }
+
+                        if !progress.currentName.isEmpty {
+                            Text(progress.currentName)
+                                .font(FiloFont.caption)
+                                .foregroundStyle(FiloTheme.textSecondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                    .frame(width: 260, alignment: .leading)
+
+                    Button("取消") {
+                        progress.onCancel()
+                    }
+                    .filoButton()
+                }
+                .padding(14)
+                .filoCard(cornerRadius: FiloTheme.radiusCard)
+                .shadow(color: Color.black.opacity(0.08), radius: 14, y: 6)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+
+            if let toast = fileOps.statusToast {
+                Text(toast)
+                    .font(FiloFont.control)
+                    .foregroundStyle(FiloTheme.textPrimary)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .filoCapsule()
+                    .shadow(color: Color.black.opacity(0.08), radius: 12, y: 4)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+        }
+        .padding(.bottom, 54)
     }
 
     @ViewBuilder
@@ -327,201 +998,13 @@ struct MainWindowView: View {
         }
     }
 
-    // MARK: - Toolbar
-
-    @ToolbarContentBuilder
-    private var toolbarContent: some ToolbarContent {
-        ToolbarItemGroup(placement: .navigation) {
-            ControlGroup {
-                Button {
-                    activeTab.goBack()
-                } label: {
-                    Label("返回", systemImage: "chevron.left")
-                }
-                .disabled(!activeTab.canGoBack)
-                .help("返回 (⌘[)")
-
-                Button {
-                    activeTab.goForward()
-                } label: {
-                    Label("前进", systemImage: "chevron.right")
-                }
-                .disabled(!activeTab.canGoForward)
-                .help("前进 (⌘])")
+    private func toggleSidebar() {
+        withAnimation(DesignTokens.springSilk) {
+            if settings.theme == .liquidGlass {
+                columnVisibility = (columnVisibility == .detailOnly) ? .all : .detailOnly
+            } else {
+                showSidebar.toggle()
             }
-            .controlGroupStyle(.navigation)
-        }
-
-        ToolbarItemGroup(placement: .primaryAction) {
-            Picker("视图", selection: $settings.viewMode) {
-                ForEach(ViewMode.allCases) { mode in
-                    Label(mode.title, systemImage: mode.systemImage)
-                        .tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
-            .help("切换列表 / 图标视图")
-        }
-
-        if #available(macOS 26.0, *) {
-            ToolbarSpacer(.fixed, placement: .primaryAction)
-        }
-
-        ToolbarItemGroup(placement: .primaryAction) {
-            Button {
-                showingLayoutPopover.toggle()
-            } label: {
-                Label("分屏布局", systemImage: tabManager.splitLayout == .single ? "rectangle.split.2x1" : "rectangle.split.2x2.fill")
-            }
-            .help("分屏布局（12 种）")
-            .popover(isPresented: $showingLayoutPopover, arrowEdge: .bottom) {
-                SplitLayoutPickerPopover(selectedLayout: $tabManager.splitLayout) {
-                    showingLayoutPopover = false
-                }
-            }
-
-            Menu {
-                Button("闪电搜索…", systemImage: "bolt.circle") {
-                    LightningSearchPanelController.shared.toggle()
-                }
-                Divider()
-                Button("批量重命名…", systemImage: "textformat.abc") {
-                    openBatchRenameTool(items: activeTab.selectedItems)
-                }
-                Button("压缩…", systemImage: "doc.zipper") {
-                    openCompressTool(items: activeTab.selectedItems)
-                }
-                Button("解析 payload.bin…", systemImage: "cpu") {
-                    openPayloadParserTool(items: activeTab.selectedItems)
-                }
-                Divider()
-                Button("文件夹对比与同步…", systemImage: "arrow.left.arrow.right.square") {
-                    openFolderCompareTool(items: activeTab.selectedItems)
-                }
-                Button("自定义文件夹图标…", systemImage: "folder.badge.gearshape") {
-                    openCustomFolderIconTool(items: activeTab.selectedItems)
-                }
-                Button("桌面收纳…", systemImage: "square.grid.3x3.topleft.filled") {
-                    presentDesktopOrganizerBubble(from: nil)
-                }
-                Divider()
-                Button("文件浮窗与暂存区", systemImage: "tray.2") {
-                    FloatingShelfController.shared.toggle(pinned: true)
-                }
-                Button("剪贴板粘贴为文件", systemImage: "doc.on.clipboard") {
-                    pasteClipboardToFile()
-                }
-                Divider()
-                Button("连接网络位置…", systemImage: "externaldrive.connected.to.line.below") {
-                    presentNetworkConnectBubble(from: nil)
-                }
-                Button("导入访达收藏", systemImage: "square.and.arrow.down") {
-                    importFinderFavorites()
-                }
-            } label: {
-                Label("工具箱", systemImage: "wrench.and.screwdriver")
-            }
-            .help("内置文件工具箱")
-        }
-
-        if #available(macOS 26.0, *) {
-            ToolbarSpacer(.fixed, placement: .primaryAction)
-        }
-
-        ToolbarItemGroup(placement: .primaryAction) {
-            Menu {
-                ForEach(SortField.allCases) { field in
-                    Button {
-                        settings.toggleSort(for: field)
-                    } label: {
-                        HStack {
-                            Text(field.title)
-                            if settings.sortField == field {
-                                Image(systemName: settings.sortOrder == .ascending ? "chevron.up" : "chevron.down")
-                            }
-                        }
-                    }
-                }
-                Divider()
-                Toggle("将文件夹保留在顶部", isOn: $settings.foldersFirst)
-            } label: {
-                Label("排序", systemImage: "arrow.up.arrow.down")
-            }
-            .help("排序方式")
-
-            Menu {
-                Button("新建文件夹", systemImage: "folder.badge.plus") {
-                    fileOps.createNewFolder(in: activeTab)
-                }
-                .disabled(!activeTab.location.isDirectory)
-
-                Button("新建文件", systemImage: "doc.badge.plus") {
-                    fileOps.createNewFile(in: activeTab, preferredName: "未命名文件.txt", contents: "")
-                }
-                .disabled(!activeTab.location.isDirectory)
-
-                Button("在新标签页中打开当前目录", systemImage: "plus.square.on.square") {
-                    _ = tabManager.openNewTab(at: activeTab.location)
-                }
-
-                Divider()
-
-                Button("显示简介", systemImage: "info.circle") {
-                    showInfo(items: activeTab.selectedItems, in: activeTab)
-                }
-
-                if let dir = activeTab.location.directoryURL {
-                    Button("在访达中显示当前目录", systemImage: "folder") {
-                        FileOperations.revealInFinder([dir])
-                    }
-                }
-
-                Divider()
-
-                Toggle("显示隐藏文件", isOn: $settings.showHiddenFiles)
-                Toggle("显示标签栏", isOn: $settings.showTabBar)
-                Toggle("显示路径栏", isOn: $settings.showPathBar)
-                Toggle("显示状态栏", isOn: $settings.showStatusBar)
-
-                Divider()
-
-                Button("授权新文件夹…", systemImage: "lock.open") {
-                    fileOps.authorizeFolder(in: activeTab)
-                }
-            } label: {
-                Label("操作", systemImage: "ellipsis.circle")
-            }
-            .help("更多操作")
-        }
-
-        if #available(macOS 26.0, *) {
-            ToolbarSpacer(.fixed, placement: .primaryAction)
-        }
-
-        ToolbarItem(placement: .primaryAction) {
-            Button {
-                settings.showPreviewInspector.toggle()
-            } label: {
-                Label("预览检查器", systemImage: "sidebar.trailing")
-            }
-            .help("显示/隐藏预览栏 (⇧⌘P)")
-        }
-
-        if #available(macOS 26.0, *) {
-            ToolbarSpacer(.fixed, placement: .primaryAction)
-        }
-
-        ToolbarItem(placement: .primaryAction) {
-            ExpandingToolbarSearch(
-                text: Binding(
-                    get: { activeTab.searchQuery },
-                    set: { activeTab.updateSearch(query: $0) }
-                ),
-                isExpanded: $isSearchExpanded,
-                isFocused: $isSearchFocused,
-                onExpand: expandSearch,
-                onCollapse: collapseSearch
-            )
         }
     }
 
@@ -531,10 +1014,10 @@ struct MainWindowView: View {
     }
 
     private func expandSearch() {
-        withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.42)) {
+        withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.30)) {
             isSearchExpanded = true
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) {
             isSearchFocused = true
         }
     }
@@ -542,7 +1025,7 @@ struct MainWindowView: View {
     private func collapseSearch() {
         isSearchFocused = false
         activeTab.updateSearch(query: "")
-        withAnimation(.timingCurve(0.32, 0.0, 0.67, 1.0, duration: 0.32)) {
+        withAnimation(.timingCurve(0.32, 0.0, 0.67, 1.0, duration: 0.24)) {
             isSearchExpanded = false
         }
     }
@@ -605,7 +1088,8 @@ struct MainWindowView: View {
                 guard !urls.isEmpty else { return }
                 FileTransitStore.shared.add(urls: urls)
                 fileOps.showToast("已发送 \(urls.count) 项到暂存区")
-            }
+            },
+            ejectDmg: { fileOps.ejectDmg($0, from: tab) }
         )
     }
 
@@ -789,5 +1273,22 @@ struct MainWindowView: View {
         } else {
             fileOps.showToast("访达收藏已在个人收藏列表中")
         }
+    }
+}
+
+private struct HeaderMenuIconLabel: View {
+    let systemName: String
+    let size: CGFloat
+    @State private var isHovering = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: FiloTheme.radiusControl, style: .continuous)
+        Image(systemName: systemName)
+            .font(.system(size: size, weight: .medium))
+            .foregroundStyle(isHovering ? FiloTheme.textPrimary : FiloTheme.textSecondary)
+            .frame(width: 30, height: 30)
+            .background(shape.fill(isHovering ? FiloTheme.surfaceHover : .clear))
+            .contentShape(shape)
+            .onHover { isHovering = $0 }
     }
 }

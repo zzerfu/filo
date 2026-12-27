@@ -124,7 +124,7 @@ private struct LightningSearchView: View {
             HStack(spacing: 10) {
                 Image(systemName: "bolt.fill")
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(FiloTheme.accent)
 
                 TextField("闪电搜索… 支持 ext:pdf  size:>5mb  in:downloads  tag:红色  content:词", text: $query)
                     .textFieldStyle(.plain)
@@ -152,15 +152,15 @@ private struct LightningSearchView: View {
                     index.rebuildIndex(roots: roots)
                 } label: {
                     Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 12))
+                        .font(FiloFont.body)
                 }
                 .buttonStyle(.plain)
                 .help("重建本地索引（已索引 \(index.entries.count) 项）")
 
                 Button(action: onDismiss) {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 14))
-                        .foregroundStyle(.secondary)
+                        .font(FiloFont.title)
+                        .foregroundStyle(FiloTheme.textSecondary)
                 }
                 .buttonStyle(.plain)
             }
@@ -182,9 +182,9 @@ private struct LightningSearchView: View {
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 4)
                                 .background(
-                                    Capsule().fill(active ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.06))
+                                    Capsule().fill(active ? FiloTheme.accent.opacity(0.22) : FiloTheme.surfaceSubtle)
                                 )
-                                .foregroundStyle(active ? Color.accentColor : .secondary)
+                                .foregroundStyle(active ? FiloTheme.accent : .secondary)
                         }
                         .buttonStyle(FiloJellyButtonStyle())
                     }
@@ -205,12 +205,12 @@ private struct LightningSearchView: View {
                             VStack(spacing: 8) {
                                 Image(systemName: query.isEmpty ? "bolt.circle" : "magnifyingglass")
                                     .font(.system(size: 28, weight: .light))
-                                    .foregroundStyle(.tertiary)
+                                    .foregroundStyle(FiloTheme.textTertiary)
                                 Text(query.isEmpty
                                      ? "已本地索引 \(index.entries.count) 个文件，输入关键词即时查找"
                                      : "没有匹配项")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.secondary)
+                                    .font(FiloFont.body)
+                                    .foregroundStyle(FiloTheme.textSecondary)
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.top, 90)
@@ -233,18 +233,18 @@ private struct LightningSearchView: View {
 
             HStack {
                 Text("共 \(hits.count) 项匹配 · 索引总数 \(index.entries.count) · 纯本地索引不上传")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
+                    .font(FiloFont.caption)
+                    .foregroundStyle(FiloTheme.textSecondary)
                 Spacer()
                 Text("回车在 Filo 新标签打开 · Esc 关闭")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.tertiary)
+                    .font(FiloFont.caption)
+                    .foregroundStyle(FiloTheme.textTertiary)
             }
             .padding(.horizontal, 14)
             .frame(height: 26)
         }
         .frame(width: 760, height: 480)
-        .filoGlassRounded(cornerRadius: 18)
+        .filoPanel(cornerRadius: 18)
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .onAppear {
             isFocused = true
@@ -279,12 +279,12 @@ private struct LightningSearchView: View {
 
                     if let snippet = hit.snippet {
                         Text(snippet)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(isSelected ? .white.opacity(0.85) : .orange)
+                            .font(FiloFont.caption)
+                            .foregroundStyle(isSelected ? .white.opacity(0.85) : FiloTheme.accent)
                             .lineLimit(1)
                     } else {
                         Text((hit.entry.path as NSString).deletingLastPathComponent)
-                            .font(.system(size: 10.5))
+                            .font(FiloFont.caption)
                             .foregroundStyle(isSelected ? .white.opacity(0.75) : .secondary)
                             .lineLimit(1)
                             .truncationMode(.head)
@@ -294,14 +294,14 @@ private struct LightningSearchView: View {
                 if !hit.entry.isDirectory {
                     Text(FileFormatting.formatSize(hit.entry.fileSize))
                         .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(isSelected ? Color.white.opacity(0.8) : Color(nsColor: .tertiaryLabelColor))
+                        .foregroundStyle(isSelected ? Color.white.opacity(0.8) : FiloTheme.textTertiary)
                 }
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(isSelected ? Color.accentColor : Color.clear)
+                    .fill(isSelected ? FiloTheme.accent : Color.clear)
             )
             .contentShape(Rectangle())
         }
@@ -323,12 +323,12 @@ private struct LightningSearchView: View {
 
                 VStack(spacing: 2) {
                     Text(hit.entry.name)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(FiloFont.title)
                         .lineLimit(2)
                         .multilineTextAlignment(.center)
                     Text("\(FileFormatting.formatSize(hit.entry.isDirectory ? nil : hit.entry.fileSize)) · \(FileFormatting.formatDate(hit.entry.modificationDate))")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .font(FiloFont.caption)
+                        .foregroundStyle(FiloTheme.textSecondary)
                 }
                 .padding(.horizontal, 8)
 
@@ -340,33 +340,33 @@ private struct LightningSearchView: View {
                             onRevealInFilo(hit.entry.url)
                         }
                         .controlSize(.small)
-                        .filoGlassButton(prominent: true)
+                        .filoButton(prominent: true)
 
                         Button("在访达中打开") {
                             FileOperations.revealInFinder([hit.entry.url])
                             onDismiss()
                         }
                         .controlSize(.small)
-                        .filoGlassButton()
+                        .filoButton()
                     }
                     HStack(spacing: 6) {
                         Button("快速查看") {
                             QuickLookController.shared.showPreview(for: [FileItem.fromDiskURL(hit.entry.url)])
                         }
                         .controlSize(.small)
-                        .filoGlassButton()
+                        .filoButton()
 
                         Button("拷贝文件") {
                             FileClipboard.shared.copy(urls: [hit.entry.url])
                         }
                         .controlSize(.small)
-                        .filoGlassButton()
+                        .filoButton()
 
                         Button("拷贝路径") {
                             FileClipboard.shared.copyText(hit.entry.path)
                         }
                         .controlSize(.small)
-                        .filoGlassButton()
+                        .filoButton()
                     }
                 }
                 .padding(.bottom, 10)
@@ -376,10 +376,10 @@ private struct LightningSearchView: View {
             VStack(spacing: 6) {
                 Image(systemName: "doc.text.magnifyingglass")
                     .font(.system(size: 28, weight: .light))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(FiloTheme.textTertiary)
                 Text("选择结果即可预览")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(FiloFont.caption)
+                    .foregroundStyle(FiloTheme.textSecondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }

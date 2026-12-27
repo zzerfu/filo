@@ -663,9 +663,9 @@ private struct FloatingShelfView: View {
             // Clickable top white handle bar to collapse/close the shelf (replaces the old small X button).
             Button(action: onDismiss) {
                 Capsule()
-                    .fill(Color.white.opacity(isHoveringHandle ? 0.92 : (isDropTargeted ? 0.80 : 0.48)))
+                    .fill(FiloTheme.textTertiary.opacity(isHoveringHandle ? 0.90 : (isDropTargeted ? 0.75 : 0.45)))
                     .frame(width: isHoveringHandle ? (presentation.hasNotch ? 78 : 58) : (presentation.hasNotch ? 62 : 44), height: isHoveringHandle ? 5.5 : 4.5)
-                    .shadow(color: Color.black.opacity(0.22), radius: 2, y: 1)
+                    .shadow(color: Color.black.opacity(0.10), radius: 2, y: 1)
                     .frame(maxWidth: .infinity)
                     .frame(height: 16)
                     .contentShape(Rectangle())
@@ -701,8 +701,8 @@ private struct FloatingShelfView: View {
                     }
                 } label: {
                     Image(systemName: "doc.on.clipboard")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(isHoveringPaste ? Color.accentColor : .primary)
+                        .font(FiloFont.body)
+                        .foregroundStyle(isHoveringPaste ? FiloTheme.accent : .primary)
                         .frame(width: 24, height: 22)
                         .contentShape(Rectangle())
                 }
@@ -715,13 +715,13 @@ private struct FloatingShelfView: View {
                 .overlay(alignment: .topTrailing) {
                     if isHoveringPaste {
                         Text("把剪贴板粘贴为文件")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(.primary)
+                            .font(FiloFont.label)
+                            .foregroundStyle(FiloTheme.textPrimary)
                             .fixedSize()
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
-                            .filoGlassCapsule(interactive: false)
-                            .shadow(color: .black.opacity(0.14), radius: 6, y: 2)
+                            .filoCapsule()
+                            .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
                             .offset(y: 26)
                             .allowsHitTesting(false)
                             .transition(.scale(scale: 0.85, anchor: .topTrailing).combined(with: .opacity))
@@ -753,16 +753,16 @@ private struct FloatingShelfView: View {
 
             if let toastText {
                 Text(toastText)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .font(FiloFont.label)
+                    .foregroundStyle(FiloTheme.textSecondary)
                     .padding(.vertical, 5)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
         }
         .frame(width: 420, height: 344)
-        .filoGlassRounded(cornerRadius: presentation.edge == .topNotch ? 22 : 18)
+        .filoPanel(cornerRadius: presentation.edge == .topNotch ? 22 : 18)
         .clipShape(RoundedRectangle(cornerRadius: presentation.edge == .topNotch ? 22 : 18, style: .continuous))
-        .shadow(color: .black.opacity(0.20), radius: 14, y: 6)
+        .shadow(color: .black.opacity(0.16), radius: 14, y: 5)
         .scaleEffect(
             x: presentation.isExpanded ? 1.0 : (presentation.edge == .topNotch ? 0.36 : 0.18),
             y: presentation.isExpanded ? 1.0 : (presentation.edge == .topNotch ? 0.14 : 0.36),
@@ -789,7 +789,7 @@ private struct FloatingShelfView: View {
             HStack(spacing: 8) {
                 Toggle(isOn: $transit.isLocked) {
                     Label("锁定堆叠", systemImage: transit.isLocked ? "lock.fill" : "lock.open")
-                        .font(.system(size: 11))
+                        .font(FiloFont.caption)
                 }
                 .toggleStyle(.button)
                 .controlSize(.mini)
@@ -820,14 +820,14 @@ private struct FloatingShelfView: View {
                 VStack(spacing: 8) {
                     Image(systemName: "tray.and.arrow.down")
                         .font(.system(size: 28, weight: .light))
-                        .foregroundStyle(isDropTargeted ? Color.accentColor : .secondary)
+                        .foregroundStyle(isDropTargeted ? FiloTheme.accent : .secondary)
                         .scaleEffect(isDropTargeted ? 1.15 : 1.0)
                         .animation(DesignTokens.springJelly, value: isDropTargeted)
                     Text(presentation.hasNotch
                          ? "将文件拖到刘海处自动展开，松开即可暂存"
                          : "将文件拖到顶部中央自动展开，松开即可暂存")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                        .font(FiloFont.caption)
+                        .foregroundStyle(FiloTheme.textSecondary)
                         .multilineTextAlignment(.center)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -844,7 +844,7 @@ private struct FloatingShelfView: View {
                 }
             }
         }
-        .background(isDropTargeted ? Color.accentColor.opacity(0.12) : Color.clear)
+        .background(isDropTargeted ? FiloTheme.accent.opacity(0.12) : Color.clear)
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             loadFileURLs(from: providers) { urls in
                 Task { @MainActor in
@@ -862,8 +862,8 @@ private struct FloatingShelfView: View {
             VStack(spacing: 4) {
                 if downloadsItems.isEmpty {
                     Text("下载目录为空或暂无读取权限")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(FiloFont.caption)
+                        .foregroundStyle(FiloTheme.textSecondary)
                         .padding(.top, 48)
                 } else {
                     ForEach(downloadsItems.prefix(40)) { item in
@@ -887,10 +887,10 @@ private struct FloatingShelfView: View {
                 VStack(spacing: 10) {
                     Image(systemName: "wave.3.up.circle")
                         .font(.system(size: 32, weight: .light))
-                        .foregroundStyle(isDropTargeted ? Color.accentColor : .secondary)
+                        .foregroundStyle(isDropTargeted ? FiloTheme.accent : .secondary)
                     Text("暂存区为空，先拖入文件即可隔空投送")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                        .font(FiloFont.caption)
+                        .foregroundStyle(FiloTheme.textSecondary)
                         .multilineTextAlignment(.center)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -912,8 +912,8 @@ private struct FloatingShelfView: View {
                     Spacer()
 
                     Text("已选 \(selectedItems.count) / \(items.count) 项")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .font(FiloFont.caption)
+                        .foregroundStyle(FiloTheme.textSecondary)
                         .monospacedDigit()
                 }
                 .padding(.horizontal, 12)
@@ -934,15 +934,15 @@ private struct FloatingShelfView: View {
                             } label: {
                                 HStack(spacing: 8) {
                                     Image(systemName: checked ? "checkmark.circle.fill" : "circle")
-                                        .font(.system(size: 14))
-                                        .foregroundStyle(checked ? Color.accentColor : .secondary)
+                                        .font(FiloFont.title)
+                                        .foregroundStyle(checked ? FiloTheme.accent : .secondary)
 
                                     Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
                                         .resizable()
                                         .frame(width: 20, height: 20)
 
                                     Text(url.lastPathComponent)
-                                        .font(.system(size: 12))
+                                        .font(FiloFont.body)
                                         .lineLimit(1)
                                         .truncationMode(.middle)
 
@@ -952,7 +952,7 @@ private struct FloatingShelfView: View {
                                 .padding(.vertical, 5)
                                 .background(
                                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .fill(checked ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.05))
+                                        .fill(checked ? FiloTheme.accent.opacity(0.14) : FiloTheme.surfaceSubtle)
                                 )
                                 .contentShape(Rectangle())
                             }
@@ -972,16 +972,16 @@ private struct FloatingShelfView: View {
                             hasSelection ? "隔空投送（\(selectedItems.count) 项）" : "请选择文件",
                             systemImage: "wave.3.up.circle.fill"
                         )
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(hasSelection ? Color.white : Color.secondary)
+                        .font(FiloFont.label)
+                        .foregroundStyle(hasSelection ? Color.white : FiloTheme.textSecondary)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 6)
                         .background(
                             Capsule()
-                                .fill(hasSelection ? Color.accentColor : Color.primary.opacity(0.10))
+                                .fill(hasSelection ? FiloTheme.accent : FiloTheme.hairline)
                         )
                         .shadow(
-                            color: hasSelection ? Color.accentColor.opacity(0.35) : .clear,
+                            color: hasSelection ? FiloTheme.accent.opacity(0.20) : .clear,
                             radius: 6,
                             y: 2
                         )
@@ -995,7 +995,7 @@ private struct FloatingShelfView: View {
                 .padding(.bottom, 10)
             }
         }
-        .background(isDropTargeted ? Color.accentColor.opacity(0.12) : Color.clear)
+        .background(isDropTargeted ? FiloTheme.accent.opacity(0.12) : Color.clear)
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             loadFileURLs(from: providers) { urls in
                 Task { @MainActor in
@@ -1038,7 +1038,7 @@ private struct FloatingShelfView: View {
                 .frame(width: 20, height: 20)
 
             Text(url.lastPathComponent)
-                .font(.system(size: 12))
+                .font(FiloFont.body)
                 .lineLimit(1)
                 .truncationMode(.middle)
 
@@ -1047,7 +1047,7 @@ private struct FloatingShelfView: View {
             Button {
                 QuickLookController.shared.showPreview(for: [FileItem.fromDiskURL(url)])
             } label: {
-                Image(systemName: "eye").font(.system(size: 11))
+                Image(systemName: "eye").font(FiloFont.caption)
             }
             .buttonStyle(FiloJellyButtonStyle())
             .help("快速查看")
@@ -1056,7 +1056,7 @@ private struct FloatingShelfView: View {
                 FileClipboard.shared.copy(urls: [url])
                 showToast("已拷贝：\(url.lastPathComponent)")
             } label: {
-                Image(systemName: "doc.on.doc").font(.system(size: 11))
+                Image(systemName: "doc.on.doc").font(FiloFont.caption)
             }
             .buttonStyle(FiloJellyButtonStyle())
             .help("拷贝文件")
@@ -1067,7 +1067,7 @@ private struct FloatingShelfView: View {
                         transit.remove(url: url)
                     }
                 } label: {
-                    Image(systemName: "xmark").font(.system(size: 10)).foregroundStyle(.secondary)
+                    Image(systemName: "xmark").font(FiloFont.caption).foregroundStyle(FiloTheme.textSecondary)
                 }
                 .buttonStyle(FiloJellyButtonStyle())
                 .help("从暂存区移除")
@@ -1075,7 +1075,7 @@ private struct FloatingShelfView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
-        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.primary.opacity(0.05)))
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(FiloTheme.surfaceSubtle))
         .contentShape(Rectangle())
         .onTapGesture(count: 2) {
             FileOperations.openItem(url)
@@ -1134,10 +1134,9 @@ private final class TransitDragStackNSView: NSView, NSDraggingSource {
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.cornerRadius = 11
-        layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.18).cgColor
-
+        layer?.backgroundColor = NSColor.filoAccentSoft.cgColor
         label.font = .systemFont(ofSize: 10.5, weight: .semibold)
-        label.textColor = .controlAccentColor
+        label.textColor = .filoAccent
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
         NSLayoutConstraint.activate([
@@ -1149,6 +1148,12 @@ private final class TransitDragStackNSView: NSView, NSDraggingSource {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        layer?.backgroundColor = NSColor.filoAccentSoft.cgColor
+        label.textColor = .filoAccent
+    }
 
     func updateLabel() {
         label.stringValue = "⠿ 整批拖拽（\(urls.count) 项）"

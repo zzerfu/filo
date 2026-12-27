@@ -210,13 +210,15 @@ public final class TabManager: ObservableObject {
         persistTabs()
     }
 
-    public func closeTab(id: UUID) {
+    public func closeTab(id: UUID, recordHistory: Bool = true) {
         guard tabs.count > 1, let index = tabs.firstIndex(where: { $0.id == id }) else { return }
         let removed = tabs.remove(at: index)
         tabCancellables.removeValue(forKey: removed.id)?.cancel()
-        closedTabs.append(ClosedTabRecord(location: removed.location, index: index))
-        if closedTabs.count > 20 {
-            closedTabs.removeFirst()
+        if recordHistory {
+            closedTabs.append(ClosedTabRecord(location: removed.location, index: index))
+            if closedTabs.count > 20 {
+                closedTabs.removeFirst()
+            }
         }
         removed.stopMonitoring()
 
@@ -257,8 +259,13 @@ public final class TabManager: ObservableObject {
 
     public func selectTab(id: UUID) {
         guard tabs.contains(where: { $0.id == id }) else { return }
-        activePaneIndex = 0
-        selectedTabID = id
+        guard selectedTabID != id || activePaneIndex != 0 else { return }
+        if activePaneIndex != 0 {
+            activePaneIndex = 0
+        }
+        if selectedTabID != id {
+            selectedTabID = id
+        }
     }
 
     public func selectPreviousTab() {
@@ -406,6 +413,19 @@ public final class TabManager: ObservableObject {
     public func deleteWorkspace(id: UUID) {
         settings.workspaces.removeAll { $0.id == id }
         objectWillChange.send()
+    }
+
+    /// Releases all DirectoryMonitor file descriptors, async load/search tasks, and DMG layout handles before app exit.
+    public func stopAllTabsForTermination() {
+        var seen = Set<UUID>()
+        for tab in tabs + paneTabs where seen.insert(tab.id).inserted {
+            tab.stopMonitoring()
+            tab.dmgLayout = nil
+        }
+        tabCancellables.values.forEach { $0.cancel() }
+        tabCancellables.removeAll()
+        activeTabCancellable?.cancel()
+        activeTabCancellable = nil
     }
 
     // MARK: - Reload & Persistence

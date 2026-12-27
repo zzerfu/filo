@@ -91,6 +91,7 @@ struct PayloadExtractorSheet: View {
             footerBar
         }
         .frame(width: 680, height: 570)
+        .background(FiloTheme.canvas)
         .onAppear {
             if let initialURL {
                 loadPayload(from: initialURL)
@@ -108,32 +109,32 @@ struct PayloadExtractorSheet: View {
         HStack(spacing: 10) {
             Image(systemName: "cpu")
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(FiloTheme.accent)
                 .frame(width: 30, height: 30)
                 .background(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.accentColor.opacity(0.14))
+                        .fill(FiloTheme.accent.opacity(0.14))
                 )
 
             VStack(alignment: .leading, spacing: 1.5) {
                 Text("Android OTA Payload 解析器")
-                    .font(.headline)
+                    .font(FiloFont.title)
                 if let manifest {
                     Text(manifest.source.sourceLabel)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .font(FiloFont.caption)
+                        .foregroundStyle(FiloTheme.textSecondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 } else if let sourceURL {
                     Text(sourceURL.path)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .font(FiloFont.caption)
+                        .foregroundStyle(FiloTheme.textSecondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 } else {
                     Text("选择或拖入 payload.bin / 未压缩的 OTA .zip")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .font(FiloFont.caption)
+                        .foregroundStyle(FiloTheme.textSecondary)
                 }
             }
 
@@ -144,7 +145,7 @@ struct PayloadExtractorSheet: View {
             }
             .controlSize(.small)
             .disabled(isExtracting)
-            .filoGlassButton()
+            .filoButton()
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -157,15 +158,15 @@ struct PayloadExtractorSheet: View {
                     extractionTask?.cancel()
                 }
                 .controlSize(.regular)
-                .filoGlassButton()
+                .filoButton()
             }
 
             if manifest != nil, !isLoading, loadError == nil {
                 Text(selectedExtractableNames.isEmpty
                      ? "未选择分区"
                      : "已选 \(selectedExtractableNames.count) 个分区 · \(FileFormatting.formatUnsignedSize(selectedTotalSize))")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+                    .font(FiloFont.caption)
+                    .foregroundStyle(FiloTheme.textSecondary)
                     .monospacedDigit()
             }
 
@@ -176,14 +177,14 @@ struct PayloadExtractorSheet: View {
                 onClose()
             }
             .keyboardShortcut(.cancelAction)
-            .filoGlassButton()
+            .filoButton()
 
             Button("提取所选镜像") {
                 startExtraction(partitionNames: selectedExtractableNames)
             }
             .keyboardShortcut(.defaultAction)
             .disabled(!canExtractSelected)
-            .filoGlassButton(prominent: true)
+            .filoButton(prominent: true)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -195,14 +196,14 @@ struct PayloadExtractorSheet: View {
         VStack(spacing: 14) {
             Image(systemName: "shippingbox.and.arrow.backward")
                 .font(.system(size: 40, weight: .light))
-                .foregroundStyle(isDropTargeted ? Color.accentColor : .secondary)
+                .foregroundStyle(isDropTargeted ? FiloTheme.accent : .secondary)
 
             VStack(spacing: 4) {
                 Text("拖入 payload.bin 或 Android OTA .zip")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(FiloFont.title)
                 Text("支持直接从 STORED（仅存储）的 OTA ZIP 中零拷贝读取分区并提取镜像（RAW / BZ2 / XZ / ZSTD / ZERO）")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+                    .font(FiloFont.caption)
+                    .foregroundStyle(FiloTheme.textSecondary)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 420)
             }
@@ -210,19 +211,19 @@ struct PayloadExtractorSheet: View {
             Button("选择 payload.bin 或 OTA .zip…") {
                 chooseSourceFile()
             }
-            .filoGlassButton(prominent: true)
+            .filoButton(prominent: true)
         }
         .padding(28)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(
-                    isDropTargeted ? Color.accentColor : DesignTokens.hairline.opacity(0.6),
+                    isDropTargeted ? FiloTheme.accent : DesignTokens.hairline.opacity(0.6),
                     style: StrokeStyle(lineWidth: isDropTargeted ? 1.8 : 1.0, dash: [6, 4])
                 )
                 .background(
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(isDropTargeted ? Color.accentColor.opacity(0.08) : Color.primary.opacity(0.02))
+                        .fill(isDropTargeted ? FiloTheme.accent.opacity(0.08) : FiloTheme.surfaceSubtle)
                 )
         )
         .padding(20)
@@ -236,8 +237,8 @@ struct PayloadExtractorSheet: View {
             ProgressView()
                 .controlSize(.regular)
             Text("正在解析 Payload 清单…")
-                .font(.system(size: 12.5))
-                .foregroundStyle(.secondary)
+                .font(FiloFont.body)
+                .foregroundStyle(FiloTheme.textSecondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -246,12 +247,12 @@ struct PayloadExtractorSheet: View {
         VStack(spacing: 12) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 34))
-                .foregroundStyle(.orange)
+                .foregroundStyle(FiloTheme.statusFailed)
             Text("无法解析此文件")
-                .font(.system(size: 14, weight: .semibold))
+                .font(FiloFont.title)
             Text(message)
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
+                .font(FiloFont.body)
+                .foregroundStyle(FiloTheme.textSecondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 440)
                 .textSelection(.enabled)
@@ -259,7 +260,7 @@ struct PayloadExtractorSheet: View {
                 Button("重新选择文件…") {
                     chooseSourceFile()
                 }
-                .filoGlassButton(prominent: true)
+                .filoButton(prominent: true)
             }
         }
         .padding(24)
@@ -273,17 +274,17 @@ struct PayloadExtractorSheet: View {
             // Metadata strip
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    metaBadge("格式 v\(manifest.version)", tint: .accentColor)
+                    metaBadge("格式 v\(manifest.version)", tint: FiloTheme.accent)
                     metaBadge("块大小 \(FileFormatting.formatUnsignedSize(manifest.blockSize))", tint: .secondary)
                     metaBadge(
                         manifest.isIncremental ? "增量 OTA" : "完整 OTA",
-                        tint: manifest.isIncremental ? .orange : .green
+                        tint: manifest.isIncremental ? FiloTheme.statusIdle : FiloTheme.statusGood
                     )
                     if let patch = manifest.securityPatchLevel {
                         metaBadge("安全补丁 \(patch)", tint: .secondary)
                     }
                     if manifest.isPartialUpdate {
-                        metaBadge("局部更新", tint: .orange)
+                        metaBadge("局部更新", tint: FiloTheme.statusIdle)
                     }
                     metaBadge(
                         "共 \(manifest.partitions.count) 个分区 · 总计 \(FileFormatting.formatUnsignedSize(manifest.totalExtractedSize))",
@@ -298,18 +299,18 @@ struct PayloadExtractorSheet: View {
             HStack(spacing: 8) {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .font(FiloFont.caption)
+                        .foregroundStyle(FiloTheme.textSecondary)
                     TextField("筛选分区名称…", text: $searchText)
                         .textFieldStyle(.plain)
-                        .font(.system(size: 12))
+                        .font(FiloFont.body)
                     if !searchText.isEmpty {
                         Button {
                             searchText = ""
                         } label: {
                             Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
+                                .font(FiloFont.caption)
+                                .foregroundStyle(FiloTheme.textSecondary)
                         }
                         .buttonStyle(.plain)
                     }
@@ -318,7 +319,7 @@ struct PayloadExtractorSheet: View {
                 .padding(.vertical, 5)
                 .background(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(Color.primary.opacity(0.05))
+                        .fill(FiloTheme.surfaceSubtle)
                 )
                 .frame(maxWidth: 230)
 
@@ -333,21 +334,21 @@ struct PayloadExtractorSheet: View {
                 }
                 .controlSize(.small)
                 .disabled(isExtracting)
-                .filoGlassButton()
+                .filoButton()
 
                 Button("全选可提取") {
                     selectedPartitions = Set(manifest.extractablePartitions.map(\.name))
                 }
                 .controlSize(.small)
                 .disabled(isExtracting)
-                .filoGlassButton()
+                .filoButton()
 
                 Button("清空") {
                     selectedPartitions.removeAll()
                 }
                 .controlSize(.small)
                 .disabled(isExtracting || selectedPartitions.isEmpty)
-                .filoGlassButton()
+                .filoButton()
             }
             .padding(.horizontal, 16)
 
@@ -356,8 +357,8 @@ struct PayloadExtractorSheet: View {
                 LazyVStack(spacing: 4) {
                     if filteredPartitions.isEmpty {
                         Text("没有匹配的分区")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                            .font(FiloFont.body)
+                            .foregroundStyle(FiloTheme.textSecondary)
                             .padding(.vertical, 36)
                     } else {
                         ForEach(filteredPartitions) { partition in
@@ -368,24 +369,17 @@ struct PayloadExtractorSheet: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
             }
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color.primary.opacity(0.03))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(DesignTokens.hairline.opacity(0.4), lineWidth: 0.6)
-            )
+            .filoCard(cornerRadius: FiloTheme.radiusCard)
             .padding(.horizontal, 16)
 
             // Output directory & verification options
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     Text("输出目录")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .font(FiloFont.label)
+                        .foregroundStyle(FiloTheme.textSecondary)
                     Text(outputDirectory?.path ?? "未选择")
-                        .font(.system(size: 11.5))
+                        .font(FiloFont.caption)
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .textSelection(.enabled)
@@ -395,18 +389,15 @@ struct PayloadExtractorSheet: View {
                     }
                     .controlSize(.small)
                     .disabled(isExtracting)
-                    .filoGlassButton()
+                    .filoButton()
                 }
 
                 Toggle("校验 SHA-256 哈希（推荐，防止镜像损坏）", isOn: $verifyHash)
-                    .font(.system(size: 11.5))
+                    .font(FiloFont.caption)
                     .disabled(isExtracting)
             }
             .padding(10)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color.primary.opacity(0.04))
-            )
+            .filoCard(cornerRadius: FiloTheme.radiusCard)
             .padding(.horizontal, 16)
 
             // Progress / Error / Completion banners
@@ -414,12 +405,12 @@ struct PayloadExtractorSheet: View {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack {
                         Text(progress.stage)
-                            .font(.system(size: 11.5, weight: .medium))
+                            .font(FiloFont.label)
                             .lineLimit(1)
                         Spacer()
                         Text("已完成 \(progress.completedPartitions) / \(progress.totalPartitions)")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                            .font(FiloFont.caption)
+                            .foregroundStyle(FiloTheme.textSecondary)
                             .monospacedDigit()
                     }
                     ProgressView(
@@ -432,10 +423,10 @@ struct PayloadExtractorSheet: View {
             } else if let extractError {
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(FiloTheme.statusFailed)
                     Text(extractError)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.primary)
+                        .font(FiloFont.caption)
+                        .foregroundStyle(FiloTheme.textPrimary)
                         .lineLimit(2)
                         .textSelection(.enabled)
                     Spacer()
@@ -446,14 +437,14 @@ struct PayloadExtractorSheet: View {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundStyle(.green)
                     Text("已提取 \(result.extractedFiles.count) 个镜像" + (result.verifiedCount > 0 ? "（\(result.verifiedCount) 个已通过 SHA-256 校验）" : ""))
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(FiloFont.label)
                     Spacer()
                     Button("在 Filo 中打开") {
                         onOpenOutputDirectory(result.outputDirectory)
                         onClose()
                     }
                     .controlSize(.small)
-                    .filoGlassButton(prominent: true)
+                    .filoButton(prominent: true)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
@@ -494,7 +485,7 @@ struct PayloadExtractorSheet: View {
                         .lineLimit(1)
 
                     if partition.isIncrementalOnly {
-                        tagPill("增量补丁", color: .orange)
+                        tagPill("增量补丁", color: FiloTheme.statusIdle)
                     } else {
                         ForEach(partition.compressionTags.prefix(3), id: \.self) { tag in
                             tagPill(tag, color: tagColor(for: tag))
@@ -504,20 +495,20 @@ struct PayloadExtractorSheet: View {
 
                 HStack(spacing: 8) {
                     Text("\(partition.operations.count) 个操作")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
+                        .font(FiloFont.caption)
+                        .foregroundStyle(FiloTheme.textSecondary)
 
                     if !partition.sha256Hex.isEmpty {
                         HStack(spacing: 3) {
                             Text("SHA-256: \(partition.sha256Hex.prefix(12))…")
                                 .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(FiloTheme.textTertiary)
                             Button {
                                 FileClipboard.shared.copyText(partition.sha256Hex)
                             } label: {
                                 Image(systemName: "doc.on.doc")
-                                    .font(.system(size: 9.5))
-                                    .foregroundStyle(.secondary)
+                                    .font(FiloFont.caption)
+                                    .foregroundStyle(FiloTheme.textSecondary)
                             }
                             .buttonStyle(.plain)
                             .help("复制完整 SHA-256")
@@ -529,8 +520,8 @@ struct PayloadExtractorSheet: View {
             Spacer(minLength: 8)
 
             Text(FileFormatting.formatUnsignedSize(partition.size))
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.secondary)
+                .font(FiloFont.label)
+                .foregroundStyle(FiloTheme.textSecondary)
                 .monospacedDigit()
 
             Button("提取") {
@@ -538,34 +529,34 @@ struct PayloadExtractorSheet: View {
             }
             .controlSize(.mini)
             .disabled(partition.isIncrementalOnly || isExtracting || outputDirectory == nil)
-            .filoGlassButton()
+            .filoButton()
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(isSelected && !partition.isIncrementalOnly
-                      ? Color.accentColor.opacity(0.08)
-                      : Color.primary.opacity(0.025))
+                      ? FiloTheme.accent.opacity(0.08)
+                      : FiloTheme.surfaceSubtle)
         )
     }
 
     private func metaBadge(_ text: String, tint: Color) -> some View {
         Text(text)
-            .font(.system(size: 10.5, weight: .medium))
+            .font(FiloFont.label)
             .foregroundStyle(tint == .secondary ? .secondary : tint)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
             .background(
                 Capsule()
-                    .fill(tint == .secondary ? Color.primary.opacity(0.06) : tint.opacity(0.14))
+                    .fill(tint == .secondary ? FiloTheme.surfaceSubtle : tint.opacity(0.14))
             )
             .lineLimit(1)
     }
 
     private func tagPill(_ text: String, color: Color) -> some View {
         Text(text)
-            .font(.system(size: 9.5, weight: .semibold))
+            .font(FiloFont.label)
             .foregroundStyle(color)
             .padding(.horizontal, 5)
             .padding(.vertical, 1)
@@ -574,12 +565,12 @@ struct PayloadExtractorSheet: View {
 
     private func tagColor(for tag: String) -> Color {
         switch tag {
-        case "XZ": return .blue
-        case "ZSTD": return .purple
-        case "BZ2": return .teal
-        case "RAW": return .green
-        case "ZERO", "DISCARD": return .secondary
-        default: return .orange
+        case "XZ": return FiloTheme.accent
+        case "ZSTD": return FiloTheme.accent
+        case "BZ2": return FiloTheme.accent
+        case "RAW": return FiloTheme.statusGood
+        case "ZERO", "DISCARD": return FiloTheme.textTertiary
+        default: return FiloTheme.statusIdle
         }
     }
 

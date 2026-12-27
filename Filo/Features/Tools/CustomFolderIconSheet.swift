@@ -45,7 +45,7 @@ struct CustomFolderIconSheet: View {
         VStack(spacing: 0) {
             HStack {
                 Label("自定义文件夹图标：\(folderURL.lastPathComponent)", systemImage: "folder.badge.gearshape")
-                    .font(.headline)
+                    .font(FiloFont.title)
                 Spacer()
             }
             .padding(14)
@@ -58,13 +58,13 @@ struct CustomFolderIconSheet: View {
                     Image(nsImage: renderFolderIcon(size: 256))
                         .resizable()
                         .frame(width: 148, height: 148)
-                        .shadow(color: .black.opacity(0.15), radius: 10, y: 4)
+                        .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
                     Text(folderURL.lastPathComponent)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(FiloFont.title)
                         .lineLimit(1)
                     Text("直接写入 macOS 文件夹图标，访达同步可见")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(FiloFont.caption)
+                        .foregroundStyle(FiloTheme.textSecondary)
                         .multilineTextAlignment(.center)
                 }
                 .padding(20)
@@ -80,7 +80,7 @@ struct CustomFolderIconSheet: View {
                                     Circle()
                                         .fill(color)
                                         .frame(width: 22, height: 22)
-                                        .overlay(Circle().strokeBorder(Color.primary.opacity(0.25), lineWidth: 1))
+                                        .overlay(Circle().strokeBorder(FiloTheme.hairlineStrong, lineWidth: 1))
                                 }
                                 .buttonStyle(.plain)
                                 .help(name)
@@ -103,11 +103,11 @@ struct CustomFolderIconSheet: View {
                                         symbolName = sym
                                     } label: {
                                         Image(systemName: sym)
-                                            .font(.system(size: 14))
+                                            .font(FiloFont.title)
                                             .frame(width: 30, height: 26)
                                             .background(
                                                 RoundedRectangle(cornerRadius: 6)
-                                                    .fill(symbolName == sym ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.05))
+                                                    .fill(symbolName == sym ? FiloTheme.accent.opacity(0.22) : FiloTheme.surfaceSubtle)
                                             )
                                     }
                                     .buttonStyle(.plain)
@@ -121,7 +121,7 @@ struct CustomFolderIconSheet: View {
                         case .image:
                             HStack {
                                 Text(customImageURL?.lastPathComponent ?? "未选择图片")
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(FiloTheme.textSecondary)
                                     .lineLimit(1)
                                 Spacer()
                                 Button("选择图片…") {
@@ -144,10 +144,10 @@ struct CustomFolderIconSheet: View {
                     onCompleted("已恢复「\(folderURL.lastPathComponent)」的默认图标")
                     onClose()
                 }
-                .filoGlassButton()
+                .filoButton()
 
                 Spacer()
-                Button("取消", action: onClose).filoGlassButton()
+                Button("取消", action: onClose).filoButton()
                 Button("应用图标") {
                     let finalIcon = renderFolderIcon(size: 512)
                     let ok = NSWorkspace.shared.setIcon(finalIcon, forFile: folderURL.path, options: [])
@@ -155,11 +155,12 @@ struct CustomFolderIconSheet: View {
                     onClose()
                 }
                 .keyboardShortcut(.defaultAction)
-                .filoGlassButton(prominent: true)
+                .filoButton(prominent: true)
             }
             .padding(12)
         }
         .frame(width: 680, height: 460)
+        .background(FiloTheme.canvas)
     }
 
     private func renderFolderIcon(size: Int) -> NSImage {

@@ -28,7 +28,7 @@ struct BatchRenameSheet: View {
             // Header
             HStack {
                 Label("批量重命名（\(urls.count) 个项目）", systemImage: "textformat.abc")
-                    .font(.headline)
+                    .font(FiloFont.title)
                 Spacer()
                 Menu("添加规则", systemImage: "plus") {
                     Button("查找并替换") {
@@ -75,16 +75,16 @@ struct BatchRenameSheet: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Text("实时预览")
-                            .font(.subheadline.weight(.semibold))
+                            .font(FiloFont.label)
                         Spacer()
                         if conflictCount > 0 {
                             Label("\(conflictCount) 个冲突", systemImage: "exclamationmark.triangle.fill")
-                                .font(.caption)
-                                .foregroundStyle(.orange)
+                                .font(FiloFont.caption)
+                                .foregroundStyle(FiloTheme.statusFailed)
                         } else {
                             Text("将修改 \(changedCount) 项")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .font(FiloFont.caption)
+                                .foregroundStyle(FiloTheme.textSecondary)
                         }
                     }
                     .padding(.horizontal, 12)
@@ -93,24 +93,24 @@ struct BatchRenameSheet: View {
                     List(previewRows) { row in
                         HStack(spacing: 8) {
                             Text(row.originalName)
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
+                                .font(FiloFont.body)
+                                .foregroundStyle(FiloTheme.textSecondary)
                                 .lineLimit(1)
                                 .frame(maxWidth: .infinity, alignment: .leading)
 
                             Image(systemName: "arrow.right")
-                                .font(.system(size: 10))
-                                .foregroundStyle(.tertiary)
+                                .font(FiloFont.caption)
+                                .foregroundStyle(FiloTheme.textTertiary)
 
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(row.proposedName)
                                     .font(.system(size: 12, weight: row.isChanged ? .semibold : .regular))
-                                    .foregroundStyle(row.error != nil ? .red : (row.isChanged ? Color.accentColor : .primary))
+                                    .foregroundStyle(row.error != nil ? .red : (row.isChanged ? FiloTheme.accent : .primary))
                                     .lineLimit(1)
                                 if let err = row.error {
                                     Text(err)
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(.red)
+                                        .font(FiloFont.caption)
+                                        .foregroundStyle(FiloTheme.statusFailed)
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -127,22 +127,23 @@ struct BatchRenameSheet: View {
             HStack {
                 if let errorMessage {
                     Text(errorMessage)
-                        .font(.caption)
-                        .foregroundStyle(.red)
+                        .font(FiloFont.caption)
+                        .foregroundStyle(FiloTheme.statusFailed)
                 }
                 Spacer()
                 Button("取消", action: onClose)
-                    .filoGlassButton()
+                    .filoButton()
                 Button("应用重命名（\(changedCount) 项）") {
                     applyChanges()
                 }
                 .disabled(changedCount == 0 || conflictCount > 0)
                 .keyboardShortcut(.defaultAction)
-                .filoGlassButton(prominent: true)
+                .filoButton(prominent: true)
             }
             .padding(12)
         }
         .frame(width: 780, height: 520)
+        .background(FiloTheme.canvas)
     }
 
     @ViewBuilder
@@ -150,14 +151,14 @@ struct BatchRenameSheet: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Toggle(rule.wrappedValue.title, isOn: rule.isEnabled)
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(FiloFont.label)
                 Spacer()
                 Button {
                     rules.removeAll { $0.id == rule.wrappedValue.id }
                 } label: {
                     Image(systemName: "trash")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .font(FiloFont.caption)
+                        .foregroundStyle(FiloTheme.textSecondary)
                 }
                 .buttonStyle(.plain)
             }
@@ -284,10 +285,7 @@ struct BatchRenameSheet: View {
             }
         }
         .padding(10)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.primary.opacity(0.04))
-        )
+        .filoCard(cornerRadius: FiloTheme.radiusCard)
     }
 
     private func applyChanges() {

@@ -43,4 +43,5 @@ struct BrowserActions {
     var openCustomFolderIcon: (FileItem) -> Void = { _ in }
     var openFolderCompare: ([FileItem]) -> Void = { _ in }
     var addToTransit: ([FileItem]) -> Void = { _ in }
+    var ejectDmg: (MountedDmgInfo) -> Void = { _ in }
 }

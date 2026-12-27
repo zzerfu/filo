@@ -46,6 +46,7 @@ public final class DmgMounter: @unchecked Sendable {
     private static let hdiutilExecutable = "/usr/bin/hdiutil"
     private let lock = NSLock()
     private var mountedByDmgPath: [String: MountedDmgInfo] = [:]
+    private var activeProcesses: [ObjectIdentifier: Process] = [:]
 
     public init() {}
 
@@ -97,11 +98,30 @@ public final class DmgMounter: @unchecked Sendable {
         }
         args.append(cleanURL.path)
 
-        let (status, stdoutData, stderrText) = try runHdiutil(
-            arguments: args,
-            stdinData: stdinData,
-            timeoutSeconds: timeoutSeconds
-        )
+        var status: Int32 = -1
+        var stdoutData = Data()
+        var stderrText = ""
+        for attempt in 0..<3 {
+            let result = try runHdiutil(
+                arguments: args,
+                stdinData: stdinData,
+                timeoutSeconds: timeoutSeconds
+            )
+            status = result.0
+            stdoutData = result.1
+            stderrText = result.2
+            if status == 0 {
+                break
+            }
+            let lowerErr = stderrText.lowercased()
+            let isTransientBusy = lowerErr.contains("resource temporarily unavailable")
+                || lowerErr.contains("资源暂时不可用")
+            if isTransientBusy && attempt < 2 {
+                usleep(350_000)
+                continue
+            }
+            break
+        }
 
         guard status == 0 else {
             let cleanErr = sanitize(stderrText, redacting: password)
@@ -158,10 +178,136 @@ public final class DmgMounter: @unchecked Sendable {
         try detach(info: target, timeoutSeconds: timeoutSeconds)
     }
 
+    /// Cancels any in-flight `hdiutil` subprocesses (e.g. a slow DMG mount when quitting).
+    public func cancelActiveOperations() {
+        lock.lock()
+        let procs = Array(activeProcesses.values)
+        lock.unlock()
+        for proc in procs where proc.isRunning {
+            proc.terminate()
+            let pid = proc.processIdentifier
+            if pid > 0 {
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.15) {
+                    if proc.isRunning {
+                        kill(pid, SIGKILL)
+                    }
+                }
+            }
+        }
+    }
+
     public func detachAll() {
-        let snapshot = activeMounts()
+        cancelActiveOperations()
+        let snapshot = takeAllMounted()
+        guard !snapshot.isEmpty else { return }
+        let group = DispatchGroup()
         for info in snapshot {
-            try? detach(info: info, timeoutSeconds: 8)
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                self.detachQuietForce(info: info, timeoutSeconds: 2.0)
+                group.leave()
+            }
+        }
+        _ = group.wait(timeout: .now() + 2.5)
+    }
+
+    /// Detaches all Filo-mounted read-only DMGs off the caller thread in parallel, invoking `completion`
+    /// exactly once as soon as they finish or when the hard deadline expires (never blocks the main thread).
+    public func detachAllForTermination(
+        timeoutPerVolume: TimeInterval = 1.5,
+        completion: @escaping @Sendable () -> Void
+    ) {
+        cancelActiveOperations()
+        let snapshot = takeAllMounted()
+        guard !snapshot.isEmpty else {
+            completion()
+            return
+        }
+
+        final class OnceLatch: @unchecked Sendable {
+            private let lock = NSLock()
+            private var fired = false
+            func tryFire() -> Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                if fired { return false }
+                fired = true
+                return true
+            }
+        }
+        let latch = OnceLatch()
+        let finishOnce: @Sendable () -> Void = {
+            if latch.tryFire() {
+                completion()
+            }
+        }
+
+        let hardDeadline = max(timeoutPerVolume + 0.5, 2.0)
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + hardDeadline) {
+            finishOnce()
+        }
+
+        let group = DispatchGroup()
+        for info in snapshot {
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                self.detachQuietForce(info: info, timeoutSeconds: timeoutPerVolume)
+                group.leave()
+            }
+        }
+        group.notify(queue: DispatchQueue.global(qos: .userInitiated)) {
+            finishOnce()
+        }
+    }
+
+    /// Fire-and-forget fallback for `applicationWillTerminate`: spawns detached `hdiutil detach -force -quiet`
+    /// processes with null stdio so the main thread exits immediately without blocking.
+    public func detachAllNonBlocking() {
+        cancelActiveOperations()
+        let snapshot = takeAllMounted()
+        for info in snapshot {
+            let target = info.deviceNode ?? info.mountPoint.path
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: Self.hdiutilExecutable)
+            proc.arguments = ["detach", "-force", "-quiet", target]
+            proc.standardInput = FileHandle.nullDevice
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+            try? proc.run()
+        }
+    }
+
+    private func takeAllMounted() -> [MountedDmgInfo] {
+        lock.lock()
+        let snapshot = Array(mountedByDmgPath.values)
+        mountedByDmgPath.removeAll()
+        lock.unlock()
+        return snapshot
+    }
+
+    private func detachQuietForce(info: MountedDmgInfo, timeoutSeconds: TimeInterval) {
+        let target = info.deviceNode ?? info.mountPoint.path
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: Self.hdiutilExecutable)
+        proc.arguments = ["detach", "-force", "-quiet", target]
+        proc.standardInput = FileHandle.nullDevice
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+        } catch {
+            return
+        }
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        while proc.isRunning && Date() < deadline {
+            usleep(20_000)
+        }
+        if proc.isRunning {
+            proc.terminate()
+            usleep(100_000)
+            if proc.isRunning && proc.processIdentifier > 0 {
+                kill(proc.processIdentifier, SIGKILL)
+            }
         }
     }
 
@@ -212,6 +358,15 @@ public final class DmgMounter: @unchecked Sendable {
         }
 
         try proc.run()
+        let procKey = ObjectIdentifier(proc)
+        lock.lock()
+        activeProcesses[procKey] = proc
+        lock.unlock()
+        defer {
+            lock.lock()
+            activeProcesses.removeValue(forKey: procKey)
+            lock.unlock()
+        }
 
         if let inPipe, let stdinData {
             try? inPipe.fileHandleForWriting.write(contentsOf: stdinData)
@@ -235,21 +390,32 @@ public final class DmgMounter: @unchecked Sendable {
         let deadline = Date().addingTimeInterval(timeoutSeconds)
         while proc.isRunning {
             if Task.isCancelled {
-                proc.terminate()
-                _ = group.wait(timeout: .now() + 2)
+                terminateProcessForcefully(proc)
+                _ = group.wait(timeout: .now() + 1.5)
                 throw CancellationError()
             }
             if Date() >= deadline {
-                proc.terminate()
-                _ = group.wait(timeout: .now() + 2)
+                terminateProcessForcefully(proc)
+                _ = group.wait(timeout: .now() + 1.5)
                 throw DmgMountError.timeout
             }
             usleep(20_000)
         }
 
         proc.waitUntilExit()
-        group.wait()
+        _ = group.wait(timeout: .now() + 2.0)
 
         return (proc.terminationStatus, outData, String(decoding: errData, as: UTF8.self))
+    }
+
+    private func terminateProcessForcefully(_ proc: Process) {
+        proc.terminate()
+        let killDeadline = Date().addingTimeInterval(0.2)
+        while proc.isRunning && Date() < killDeadline {
+            usleep(10_000)
+        }
+        if proc.isRunning && proc.processIdentifier > 0 {
+            kill(proc.processIdentifier, SIGKILL)
+        }
     }
 }

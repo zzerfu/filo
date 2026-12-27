@@ -28,6 +28,7 @@ private enum LoadedPreviewContent {
 
 struct PreviewInspectorView: View {
     @ObservedObject var tab: BrowserTab
+    @ObservedObject private var settings = AppSettings.shared
     let actions: BrowserActions
 
     @State private var loadedContent: LoadedPreviewContent = .loading
@@ -57,13 +58,11 @@ struct PreviewInspectorView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .modifier(InspectorCardChromeModifier(isDuoGit: settings.theme == .duoGit))
         .onChange(of: activeItem?.id) { _, _ in
             reloadPreview()
         }
         .onChange(of: activeItem?.modificationDate) { _, _ in
-            reloadPreview()
-        }
-        .onChange(of: tab.location) { _, _ in
             reloadPreview()
         }
         .onAppear {
@@ -108,17 +107,18 @@ struct PreviewInspectorView: View {
                         .frame(width: 38, height: 38)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.displayName)
-                            .font(.system(size: 13.5, weight: .semibold))
+                            .font(FiloFont.title)
+                            .foregroundStyle(FiloTheme.textPrimary)
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Text(containerSubtitle(item: item))
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                            .font(FiloFont.caption)
+                            .foregroundStyle(FiloTheme.textSecondary)
                     }
                     Spacer(minLength: 0)
                 }
 
-                FiloGlassContainer(spacing: 6) {
+                FiloCluster(spacing: 6) {
                     HStack(spacing: 6) {
                         Button {
                             actions.openItems([item])
@@ -127,7 +127,7 @@ struct PreviewInspectorView: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .controlSize(.small)
-                        .filoGlassButton(prominent: true)
+                        .filoButton(prominent: true)
 
                         Button {
                             actions.openInNewTab(rootLocation)
@@ -136,7 +136,7 @@ struct PreviewInspectorView: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .controlSize(.small)
-                        .filoGlassButton()
+                        .filoButton()
 
                         if item.url != nil {
                             Menu {
@@ -161,37 +161,39 @@ struct PreviewInspectorView: View {
             if case .archiveSummary(_, let otaPayload?) = loadedContent, let zipURL = item.url {
                 HStack(spacing: 8) {
                     Image(systemName: "cpu")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
+                        .font(FiloFont.label)
+                        .foregroundStyle(FiloTheme.accent)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Android OTA · \(otaPayload.partitions.count) 个分区")
-                            .font(.system(size: 11.5, weight: .semibold))
+                            .font(FiloFont.label)
+                            .foregroundStyle(FiloTheme.textPrimary)
                         Text("解包总计 \(FileFormatting.formatUnsignedSize(otaPayload.totalExtractedSize))")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
+                            .font(FiloFont.caption)
+                            .foregroundStyle(FiloTheme.textSecondary)
                     }
                     Spacer(minLength: 4)
                     Button("解析 Payload…") {
                         actions.openPayloadParser(zipURL)
                     }
                     .controlSize(.small)
-                    .filoGlassButton(prominent: true)
+                    .filoButton(prominent: true)
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color.accentColor.opacity(0.10))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(Color.accentColor.opacity(0.28), lineWidth: 0.7)
+                .filoCard(
+                    cornerRadius: FiloTheme.radiusControl,
+                    fill: FiloTheme.accentSoft,
+                    stroke: FiloTheme.accentBorder
                 )
                 .padding(.horizontal, 10)
                 .padding(.bottom, 8)
             }
 
-            // Interactive embedded child browser occupying remaining height
+            Rectangle()
+                .fill(FiloTheme.hairline)
+                .frame(height: 1)
+
+            // Interactive embedded child browser occupying remaining card height seamlessly
             InspectorChildrenBrowser(
                 rootLocation: rootLocation,
                 globalActions: actions,
@@ -202,17 +204,6 @@ struct PreviewInspectorView: View {
                     tab.navigate(to: loc)
                 }
             )
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.55))
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(DesignTokens.hairline.opacity(0.45), lineWidth: 0.6)
-            )
-            .padding(.horizontal, 10)
-            .padding(.bottom, 10)
         }
     }
 
@@ -238,46 +229,46 @@ struct PreviewInspectorView: View {
                     previewCanvas(for: item)
                         .frame(maxWidth: .infinity)
                         .frame(minHeight: 190, maxHeight: 300)
-                        .background(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.6))
-                        )
-                        .filoGlassRounded(cornerRadius: 14)
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .background(FiloTheme.surfaceSubtle)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-                    // Title & Subtitle
-                    VStack(alignment: .leading, spacing: 3) {
+                    // Title & key metric
+                    VStack(alignment: .leading, spacing: 8) {
                         HStack(alignment: .top, spacing: 6) {
                             Text(item.displayName)
-                                .font(.system(size: 13.5, weight: .semibold))
+                                .font(FiloFont.title)
+                                .foregroundStyle(FiloTheme.textPrimary)
                                 .textSelection(.enabled)
                                 .lineLimit(2)
                             Spacer(minLength: 4)
                             if item.isArchiveEntry {
                                 Text("ZIP 内")
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(.orange)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1.5)
-                                    .background(Capsule().fill(Color.orange.opacity(0.14)))
+                                    .font(FiloFont.label)
+                                    .foregroundStyle(FiloTheme.accent)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(FiloTheme.accentSoft))
                             }
                         }
 
-                        Text("\(item.kindDescription) — \(FileFormatting.formatSize(item.fileSize))")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
+                        FiloMetric(
+                            value: FileFormatting.formatSize(item.fileSize),
+                            label: item.kindDescription,
+                            compact: true
+                        )
                     }
 
                     // Primary Action Buttons
                     actionButtonsRow(for: item)
 
-                    Divider()
+                    Rectangle()
+                        .fill(FiloTheme.hairline)
+                        .frame(height: 1)
+                        .padding(.vertical, 2)
 
-                    // Info Metadata
-                    VStack(alignment: .leading, spacing: 7) {
-                        Text("信息")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(.secondary)
+                    // Info Metadata (directly inside the single unified inspector card)
+                    VStack(alignment: .leading, spacing: 8) {
+                        FiloSectionLabel(title: "信息")
 
                         metadataRow("创建时间", FileFormatting.formatDate(item.creationDate))
                         metadataRow("修改时间", FileFormatting.formatDate(item.modificationDate))
@@ -306,8 +297,8 @@ struct PreviewInspectorView: View {
                         if item.url != nil {
                             HStack(spacing: 6) {
                                 Text("标签")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
+                                    .font(FiloFont.caption)
+                                    .foregroundStyle(FiloTheme.textSecondary)
                                     .frame(width: 58, alignment: .leading)
                                 HStack(spacing: 6) {
                                     ForEach(FinderTag.allCases) { tag in
@@ -319,7 +310,7 @@ struct PreviewInspectorView: View {
                                                 .fill(tag.color)
                                                 .frame(width: 11, height: 11)
                                                 .overlay(
-                                                    Circle().strokeBorder(active ? Color.primary.opacity(0.7) : Color.primary.opacity(0.18), lineWidth: active ? 1.5 : 0.5)
+                                                    Circle().strokeBorder(active ? FiloTheme.textSecondary : FiloTheme.hairlineStrong, lineWidth: active ? 1.5 : 0.5)
                                                 )
                                                 .overlay {
                                                     if active {
@@ -336,7 +327,7 @@ struct PreviewInspectorView: View {
                         }
                     }
                 }
-                .padding(14)
+                .padding(16)
             }
             .filoScrollEdgeSoft()
         }
@@ -374,7 +365,7 @@ struct PreviewInspectorView: View {
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
-                .background(Color(nsColor: .windowBackgroundColor).opacity(0.6))
+                .background(FiloTheme.surfaceSubtle)
                 Divider()
 
                 if showMarkdownSource {
@@ -411,13 +402,13 @@ struct PreviewInspectorView: View {
                         Spacer()
                         if isTruncated {
                             Text("仅显示前 256 KB")
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
+                                .font(FiloFont.caption)
+                                .foregroundStyle(FiloTheme.textSecondary)
                         }
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
-                    .background(Color(nsColor: .windowBackgroundColor).opacity(0.7))
+                    .background(FiloTheme.surfaceSubtle)
                     Divider()
                 }
 
@@ -447,24 +438,25 @@ struct PreviewInspectorView: View {
                         .frame(width: 40, height: 40)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("\(summary.fileCount) 个文件 · \(summary.directoryCount) 个文件夹")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(FiloFont.label)
+                            .foregroundStyle(FiloTheme.textPrimary)
                         Text("压缩率 \(compressionRatioText(summary))")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                            .font(FiloFont.caption)
+                            .foregroundStyle(FiloTheme.textSecondary)
                     }
                     Spacer()
                 }
 
                 if summary.hasEncryptedEntries {
                     Label("包含加密条目", systemImage: "lock.fill")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.orange)
+                        .font(FiloFont.caption)
+                        .foregroundStyle(FiloTheme.statusFailed)
                 }
 
                 if let otaPayload {
                     Label("检测到 Android OTA Payload（\(otaPayload.partitions.count) 个分区）", systemImage: "cpu")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(Color.accentColor)
+                        .font(FiloFont.caption)
+                        .foregroundStyle(FiloTheme.accent)
                 }
 
                 Divider()
@@ -473,10 +465,11 @@ struct PreviewInspectorView: View {
                     ForEach(summary.previewNames.prefix(6), id: \.self) { name in
                         HStack(spacing: 5) {
                             Image(systemName: "doc")
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
+                                .font(FiloFont.caption)
+                                .foregroundStyle(FiloTheme.textTertiary)
                             Text(name)
-                                .font(.system(size: 10.5))
+                                .font(FiloFont.caption)
+                                .foregroundStyle(FiloTheme.textSecondary)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                         }
@@ -492,20 +485,20 @@ struct PreviewInspectorView: View {
                                 actions.openPayloadParser(url)
                             }
                             .controlSize(.small)
-                            .filoGlassButton(prominent: true)
+                            .filoButton(prominent: true)
                         } else {
                             Button("在标签页中浏览") {
                                 actions.openInNewTab(.archive(archiveURL: url, innerPath: ""))
                             }
                             .controlSize(.small)
-                            .filoGlassButton(prominent: true)
+                            .filoButton(prominent: true)
                         }
 
                         Button("就地进入") {
                             actions.openItems([item])
                         }
                         .controlSize(.small)
-                        .filoGlassButton()
+                        .filoButton()
                     }
                 }
             }
@@ -516,12 +509,13 @@ struct PreviewInspectorView: View {
             VStack(spacing: 10) {
                 Image(systemName: "externaldrive")
                     .font(.system(size: 38, weight: .light))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(FiloTheme.accent)
                 Text("DMG 磁盘映像")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(FiloFont.title)
+                    .foregroundStyle(FiloTheme.textPrimary)
                 Text("点击挂载并只读浏览内部文件，退出 Filo 时自动卸载")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                    .font(FiloFont.caption)
+                    .foregroundStyle(FiloTheme.textSecondary)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 220)
                 Button {
@@ -530,7 +524,7 @@ struct PreviewInspectorView: View {
                     Label("挂载并浏览", systemImage: "externaldrive.badge.plus")
                 }
                 .controlSize(.small)
-                .filoGlassButton(prominent: true)
+                .filoButton(prominent: true)
             }
             .padding(16)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -540,18 +534,19 @@ struct PreviewInspectorView: View {
                 HStack(spacing: 10) {
                     Image(systemName: "cpu")
                         .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(FiloTheme.accent)
                         .frame(width: 38, height: 38)
                         .background(
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(Color.accentColor.opacity(0.14))
+                                .fill(FiloTheme.accent.opacity(0.14))
                         )
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Android OTA Payload (v\(manifest.version))")
-                            .font(.system(size: 12.5, weight: .semibold))
+                            .font(FiloFont.label)
+                            .foregroundStyle(FiloTheme.textPrimary)
                         Text("\(manifest.partitions.count) 个分区 · 总计 \(FileFormatting.formatUnsignedSize(manifest.totalExtractedSize))")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                            .font(FiloFont.caption)
+                            .foregroundStyle(FiloTheme.textSecondary)
                     }
                     Spacer()
                 }
@@ -567,25 +562,25 @@ struct PreviewInspectorView: View {
                                     .lineLimit(1)
                                 if let tag = part.compressionTags.first {
                                     Text(part.isIncrementalOnly ? "增量" : tag)
-                                        .font(.system(size: 9, weight: .semibold))
-                                        .foregroundStyle(part.isIncrementalOnly ? .orange : Color.accentColor)
+                                        .font(FiloFont.label)
+                                        .foregroundStyle(part.isIncrementalOnly ? FiloTheme.textSecondary : FiloTheme.accent)
                                         .padding(.horizontal, 4)
                                         .padding(.vertical, 0.5)
                                         .background(
-                                            Capsule().fill((part.isIncrementalOnly ? Color.orange : Color.accentColor).opacity(0.14))
+                                            Capsule().fill(part.isIncrementalOnly ? FiloTheme.statusIdleSoft : FiloTheme.accentSoft)
                                         )
                                 }
                                 Spacer(minLength: 4)
                                 Text(FileFormatting.formatUnsignedSize(part.size))
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(.secondary)
+                                    .font(FiloFont.caption)
+                                    .foregroundStyle(FiloTheme.textSecondary)
                                     .monospacedDigit()
                             }
                         }
                         if manifest.partitions.count > 24 {
                             Text("以及另外 \(manifest.partitions.count - 24) 个分区…")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
+                                .font(FiloFont.caption)
+                                .foregroundStyle(FiloTheme.textSecondary)
                         }
                     }
                 }
@@ -597,7 +592,7 @@ struct PreviewInspectorView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .controlSize(.small)
-                .filoGlassButton(prominent: true)
+                .filoButton(prominent: true)
             }
             .padding(12)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -608,14 +603,14 @@ struct PreviewInspectorView: View {
                     .resizable()
                     .frame(width: 64, height: 64)
                 Text("\(count) 个项目")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .font(FiloFont.label)
+                    .foregroundStyle(FiloTheme.textSecondary)
                 if !sampleNames.isEmpty {
                     VStack(alignment: .leading, spacing: 2.5) {
                         ForEach(sampleNames.prefix(5), id: \.self) { name in
                             Text("• \(name)")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
+                                .font(FiloFont.caption)
+                                .foregroundStyle(FiloTheme.textSecondary)
                                 .lineLimit(1)
                         }
                     }
@@ -635,12 +630,13 @@ struct PreviewInspectorView: View {
             VStack(spacing: 8) {
                 Image(systemName: "lock.doc")
                     .font(.system(size: 32))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(FiloTheme.statusFailed)
                 Text("此压缩包条目已加密")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(FiloFont.label)
+                    .foregroundStyle(FiloTheme.textPrimary)
                 Text("当前版本暂不支持预览加密内容")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                    .font(FiloFont.caption)
+                    .foregroundStyle(FiloTheme.textSecondary)
             }
             .padding(16)
 
@@ -648,10 +644,10 @@ struct PreviewInspectorView: View {
             VStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.system(size: 28))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(FiloTheme.statusFailed)
                 Text(message)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                    .font(FiloFont.caption)
+                    .foregroundStyle(FiloTheme.textSecondary)
                     .multilineTextAlignment(.center)
             }
             .padding(16)
@@ -660,7 +656,7 @@ struct PreviewInspectorView: View {
 
     @ViewBuilder
     private func actionButtonsRow(for item: FileItem) -> some View {
-        FiloGlassContainer(spacing: 6) {
+        FiloCluster(spacing: 6) {
             VStack(spacing: 6) {
                 HStack(spacing: 6) {
                     if case .payloadSummary(_, let sourceURL) = loadedContent {
@@ -671,7 +667,7 @@ struct PreviewInspectorView: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .controlSize(.small)
-                        .filoGlassButton(prominent: true)
+                        .filoButton(prominent: true)
                     } else {
                         Button {
                             actions.openItems([item])
@@ -680,7 +676,7 @@ struct PreviewInspectorView: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .controlSize(.small)
-                        .filoGlassButton(prominent: true)
+                        .filoButton(prominent: true)
                     }
 
                     if item.url != nil {
@@ -691,7 +687,7 @@ struct PreviewInspectorView: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .controlSize(.small)
-                        .filoGlassButton()
+                        .filoButton()
                     } else if !item.isDirectory && !item.isEncryptedArchiveEntry {
                         Button {
                             actions.extractArchiveEntry(item)
@@ -700,7 +696,7 @@ struct PreviewInspectorView: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .controlSize(.small)
-                        .filoGlassButton()
+                        .filoButton()
                     }
                 }
 
@@ -713,7 +709,7 @@ struct PreviewInspectorView: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .controlSize(.small)
-                        .filoGlassButton()
+                        .filoButton()
 
                         Button(role: .destructive) {
                             actions.trashItems([item])
@@ -722,7 +718,7 @@ struct PreviewInspectorView: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .controlSize(.small)
-                        .filoGlassButton()
+                        .filoButton()
                     } else {
                         Button {
                             actions.quickLook([item])
@@ -731,7 +727,7 @@ struct PreviewInspectorView: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .controlSize(.small)
-                        .filoGlassButton()
+                        .filoButton()
 
                         Button {
                             actions.copyPath([item])
@@ -740,7 +736,7 @@ struct PreviewInspectorView: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .controlSize(.small)
-                        .filoGlassButton()
+                        .filoButton()
                     }
                 }
 
@@ -749,29 +745,44 @@ struct PreviewInspectorView: View {
                         Button {
                             actions.copyToDestination([item])
                         } label: {
-                            Label("复制到…", systemImage: "folder.badge.plus")
-                                .frame(maxWidth: .infinity)
+                            HStack(spacing: 4) {
+                                Image(systemName: "folder.badge.plus")
+                                Text("复制到…")
+                            }
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .frame(maxWidth: .infinity)
                         }
                         .controlSize(.small)
-                        .filoGlassButton()
+                        .filoButton()
 
                         Button {
                             actions.shareItems([item], NSApp.keyWindow?.contentView)
                         } label: {
-                            Label("分享", systemImage: "square.and.arrow.up")
-                                .frame(maxWidth: .infinity)
+                            HStack(spacing: 4) {
+                                Image(systemName: "square.and.arrow.up")
+                                Text("分享")
+                            }
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .frame(maxWidth: .infinity)
                         }
                         .controlSize(.small)
-                        .filoGlassButton()
+                        .filoButton()
 
                         Button {
                             actions.addToTransit([item])
                         } label: {
-                            Label("暂存", systemImage: "tray.and.arrow.down")
-                                .frame(maxWidth: .infinity)
+                            HStack(spacing: 4) {
+                                Image(systemName: "tray.and.arrow.down")
+                                Text("暂存")
+                            }
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .frame(maxWidth: .infinity)
                         }
                         .controlSize(.small)
-                        .filoGlassButton()
+                        .filoButton()
                     }
                 }
             }
@@ -788,34 +799,32 @@ struct PreviewInspectorView: View {
                         .resizable()
                         .frame(width: 56, height: 56)
                         .offset(x: CGFloat(idx - 1) * 14, y: CGFloat(idx - 1) * -6)
-                        .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
                 }
             }
             .frame(height: 80)
 
-            Text("已选中 \(items.count) 个项目")
-                .font(.system(size: 14, weight: .semibold))
-            Text("总大小：\(FileFormatting.formatSize(totalSize))")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
+            FiloMetric(
+                value: FileFormatting.formatSize(totalSize),
+                label: "总大小 · 已选中 \(items.count) 个项目"
+            )
 
             HStack(spacing: 8) {
                 Button("快速查看") {
                     actions.quickLook(items)
                 }
                 .controlSize(.small)
-                .filoGlassButton(prominent: true)
+                .filoButton(prominent: true)
                 if items.allSatisfy({ $0.url != nil }) {
                     Button("拷贝") {
                         actions.copyItems(items)
                     }
                     .controlSize(.small)
-                    .filoGlassButton()
+                    .filoButton()
                     Button("废纸篓", role: .destructive) {
                         actions.trashItems(items)
                     }
                     .controlSize(.small)
-                    .filoGlassButton()
+                    .filoButton()
                 }
             }
             Spacer()
@@ -828,12 +837,13 @@ struct PreviewInspectorView: View {
             Spacer()
             Image(systemName: currentLocation.systemImageName)
                 .font(.system(size: 36, weight: .light))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(FiloTheme.textTertiary)
             Text(currentLocation.displayName)
-                .font(.system(size: 13.5, weight: .medium))
+                .font(FiloFont.title)
+                .foregroundStyle(FiloTheme.textPrimary)
             Text("选择文件即可在此预览\n按空格键可使用系统快速查看")
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
+                .font(FiloFont.caption)
+                .foregroundStyle(FiloTheme.textSecondary)
                 .multilineTextAlignment(.center)
             Spacer()
         }
@@ -843,12 +853,12 @@ struct PreviewInspectorView: View {
     private func metadataRow(_ title: String, _ value: String) -> some View {
         HStack(alignment: .top, spacing: 6) {
             Text(title)
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
+                .font(FiloFont.caption)
+                .foregroundStyle(FiloTheme.textSecondary)
                 .frame(width: 58, alignment: .leading)
             Text(value)
-                .font(.system(size: 11))
-                .foregroundStyle(.primary)
+                .font(FiloFont.caption)
+                .foregroundStyle(FiloTheme.textPrimary)
                 .lineLimit(2)
                 .truncationMode(.middle)
                 .textSelection(.enabled)
@@ -864,9 +874,12 @@ struct PreviewInspectorView: View {
 
     private func reloadPreview() {
         loadTask?.cancel()
-        showMarkdownSource = false
-        guard let item = activeItem else {
-            loadedContent = .loading
+        loadTask = nil
+        if showMarkdownSource {
+            showMarkdownSource = false
+        }
+        guard let item = activeItem else { return }
+        if inspectableContainerLocation(for: item) != nil {
             return
         }
         loadedContent = .loading
@@ -1292,11 +1305,11 @@ private struct MarkdownSimplePreview: View {
     private func markdownLine(_ line: String) -> some View {
         if line.hasPrefix("### ") {
             Text(inlineMarkdown(String(line.dropFirst(4))))
-                .font(.system(size: 12.5, weight: .semibold))
+                .font(FiloFont.label)
                 .padding(.top, 4)
         } else if line.hasPrefix("## ") {
             Text(inlineMarkdown(String(line.dropFirst(3))))
-                .font(.system(size: 13.5, weight: .semibold))
+                .font(FiloFont.title)
                 .padding(.top, 6)
         } else if line.hasPrefix("# ") {
             Text(inlineMarkdown(String(line.dropFirst(2))))
@@ -1305,29 +1318,44 @@ private struct MarkdownSimplePreview: View {
         } else if line.hasPrefix("- ") || line.hasPrefix("* ") {
             HStack(alignment: .top, spacing: 5) {
                 Text("•")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(FiloTheme.textSecondary)
                 Text(inlineMarkdown(String(line.dropFirst(2))))
-                    .font(.system(size: 11.5))
+                    .font(FiloFont.caption)
             }
         } else if line.hasPrefix("> ") {
             HStack(spacing: 6) {
                 Rectangle()
-                    .fill(Color.accentColor.opacity(0.55))
+                    .fill(FiloTheme.accent.opacity(0.55))
                     .frame(width: 2.5)
                 Text(inlineMarkdown(String(line.dropFirst(2))))
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+                    .font(FiloFont.caption)
+                    .foregroundStyle(FiloTheme.textSecondary)
             }
         } else if line.trimmingCharacters(in: .whitespaces).isEmpty {
             Spacer().frame(height: 2)
         } else {
             Text(inlineMarkdown(line))
-                .font(.system(size: 11.5))
+                .font(FiloFont.caption)
                 .textSelection(.enabled)
         }
     }
 
     private func inlineMarkdown(_ text: String) -> AttributedString {
         (try? AttributedString(markdown: text)) ?? AttributedString(text)
+    }
+}
+
+private struct InspectorCardChromeModifier: ViewModifier {
+    let isDuoGit: Bool
+
+    func body(content: Content) -> some View {
+        if isDuoGit {
+            content
+                .background(FiloTheme.surface)
+                .clipShape(RoundedRectangle(cornerRadius: FiloTheme.radiusCard, style: .continuous))
+                .filoCard(cornerRadius: FiloTheme.radiusCard)
+        } else {
+            content
+        }
     }
 }

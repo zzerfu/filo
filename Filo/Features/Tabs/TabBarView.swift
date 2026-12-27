@@ -10,6 +10,7 @@ extension UTType {
 struct TabBarView: View {
     @ObservedObject var tabManager: TabManager
     @ObservedObject var settings: AppSettings
+    var embeddedInCard: Bool = true
     let onDropFilesToTab: ([URL], URL, Bool) -> Void
 
     @Namespace private var tabGlassNamespace
@@ -20,7 +21,6 @@ struct TabBarView: View {
     @State private var newGroupColor: FinderTag = .blue
     @State private var renamingGroupID: UUID?
     @State private var renameGroupText: String = ""
-    @State private var jellyPulseTabID: UUID?
     @State private var visualSelectedTabID: UUID?
     @State private var hoveredTabID: UUID?
     @State private var tabBarWidth: CGFloat = 0
@@ -82,122 +82,166 @@ struct TabBarView: View {
             + groupChipsWidth
             + totalGaps
             + TabBarLayout.containerPadding * 2
+        let isGlass = (settings.theme == .liquidGlass)
         let trailingSpacerWidth = max(0, tabBarWidth - totalContentWidth - TabBarLayout.itemSpacing)
-
-        FiloGlassContainer(spacing: 8) {
-            HStack(spacing: 8) {
-                ScrollViewReader { scrollProxy in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: TabBarLayout.itemSpacing) {
-                            ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
-                                if let group = section.group {
-                                    groupChip(group: group, count: section.tabs.count)
-                                    if !group.isCollapsed {
-                                        ForEach(section.tabs) { tab in
-                                            tabRow(
-                                                tab: tab,
-                                                selectedID: selectedID,
-                                                width: tabWidths[tab.id] ?? TabBarLayout.iconOnlyWidth,
-                                                groupColor: group.color
-                                            )
-                                            .id(tab.id)
-                                        }
-                                    }
-                                } else {
-                                    ForEach(section.tabs) { tab in
-                                        tabRow(
-                                            tab: tab,
-                                            selectedID: selectedID,
-                                            width: tabWidths[tab.id] ?? TabBarLayout.iconOnlyWidth,
-                                            groupColor: nil
-                                        )
-                                        .id(tab.id)
-                                    }
+        let scrollContent = ScrollViewReader { scrollProxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: TabBarLayout.itemSpacing) {
+                    ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
+                        if let group = section.group {
+                            groupChip(group: group, count: section.tabs.count)
+                            if !group.isCollapsed {
+                                ForEach(section.tabs) { tab in
+                                    tabRow(
+                                        tab: tab,
+                                        selectedID: selectedID,
+                                        width: tabWidths[tab.id] ?? TabBarLayout.iconOnlyWidth,
+                                        groupColor: group.color
+                                    )
+                                    .id(tab.id)
                                 }
                             }
+                        } else {
+                            ForEach(section.tabs) { tab in
+                                tabRow(
+                                    tab: tab,
+                                    selectedID: selectedID,
+                                    width: tabWidths[tab.id] ?? TabBarLayout.iconOnlyWidth,
+                                    groupColor: nil
+                                )
+                                .id(tab.id)
+                            }
+                        }
+                    }
 
-                            if trailingSpacerWidth > 1 {
-                                Color.clear
-                                    .frame(width: trailingSpacerWidth, height: DesignTokens.tabBarHeight - 6)
-                                    .contentShape(Rectangle())
-                                    .onTapGesture(count: 2) {
-                                        withAnimation(DesignTokens.springBouncy) {
-                                            _ = tabManager.openNewTab()
-                                        }
-                                    }
-                            }
-                        }
-                        .padding(TabBarLayout.containerPadding)
-                        .background(TabBarWheelScrollBridge())
-                        .animation(DesignTokens.springJelly, value: selectedID)
-                        .animation(TabBarLayout.hoverAnimation, value: hoveredTabID)
-                        .animation(DesignTokens.springBouncy, value: tabManager.tabs.map(\.id))
-                        .animation(DesignTokens.springBouncy, value: settings.tabGroups.map(\.isCollapsed))
-                    }
-                    .onChange(of: tabManager.primarySelectedTab.id) { _, newID in
-                        DispatchQueue.main.async {
-                            guard tabManager.primarySelectedTab.id == newID else { return }
-                            withAnimation(DesignTokens.springSilk) {
-                                scrollProxy.scrollTo(newID)
-                            }
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: DesignTokens.tabBarHeight)
-                .background(
-                    GeometryReader { geo in
+                    if trailingSpacerWidth > 1 {
                         Color.clear
-                            .onAppear {
-                                if abs(tabBarWidth - geo.size.width) > 0.5 {
-                                    tabBarWidth = geo.size.width
-                                }
-                            }
-                            .onChange(of: geo.size.width) { _, newWidth in
-                                if abs(tabBarWidth - newWidth) > 0.5 {
-                                    tabBarWidth = newWidth
+                            .frame(width: trailingSpacerWidth, height: isGlass ? DesignTokens.liquidGlassTabBarHeight - 6 : DesignTokens.tabBarHeight - 10)
+                            .contentShape(Rectangle())
+                            .onTapGesture(count: 2) {
+                                withAnimation(DesignTokens.springBouncy) {
+                                    _ = tabManager.openNewTab()
                                 }
                             }
                     }
-                )
-                .filoGlassCapsule(interactive: false)
-
-                Button {
-                    withAnimation(DesignTokens.springBouncy) {
-                        _ = tabManager.openNewTab()
-                    }
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.primary.opacity(0.85))
-                        .frame(width: DesignTokens.tabBarHeight, height: DesignTokens.tabBarHeight)
-                        .contentShape(Circle())
                 }
-                .buttonStyle(FiloJellyButtonStyle(scaleDown: 0.86))
-                .filoGlassCapsule(interactive: true)
-                .help("新建标签页 (⌘T)")
-
-                if let capacityBytes = activeAvailableCapacity {
-                    HStack(spacing: 4) {
-                        Image(systemName: "internaldrive")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                        Text("可用 \(FileFormatting.formatSize(capacityBytes))")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                            .lineLimit(1)
+                .padding(.vertical, isGlass ? TabBarLayout.containerPadding : 4)
+                .padding(.horizontal, isGlass ? TabBarLayout.containerPadding : 2)
+                .background(TabBarWheelScrollBridge())
+                .animation(TabBarLayout.switchAnimation, value: selectedID)
+                .animation(TabBarLayout.hoverAnimation, value: hoveredTabID)
+                .animation(DesignTokens.springBouncy, value: tabManager.tabs.map(\.id))
+                .animation(DesignTokens.springBouncy, value: settings.tabGroups.map(\.isCollapsed))
+            }
+            .onChange(of: tabManager.primarySelectedTab.id) { _, newID in
+                guard totalContentWidth > tabBarWidth + 1 else { return }
+                DispatchQueue.main.async {
+                    guard tabManager.primarySelectedTab.id == newID else { return }
+                    withAnimation(DesignTokens.springSilk) {
+                        scrollProxy.scrollTo(newID)
                     }
-                    .padding(.horizontal, 10)
-                    .frame(height: DesignTokens.tabBarHeight)
-                    .filoGlassCapsule(interactive: false)
-                    .help("当前磁盘可用容量")
                 }
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.top, DesignTokens.tabBarTopPadding)
-        .padding(.bottom, DesignTokens.tabBarBottomPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear {
+                        if abs(tabBarWidth - geo.size.width) > 0.5 {
+                            tabBarWidth = geo.size.width
+                        }
+                    }
+                    .onChange(of: geo.size.width) { _, newWidth in
+                        if abs(tabBarWidth - newWidth) > 0.5 {
+                            tabBarWidth = newWidth
+                        }
+                    }
+            }
+        )
+
+        Group {
+            if isGlass {
+                FiloGlassContainer(spacing: 8) {
+                    HStack(spacing: 8) {
+                        scrollContent
+                            .frame(height: DesignTokens.liquidGlassTabBarHeight)
+                            .filoGlassCapsule(interactive: false)
+
+                        Button {
+                            withAnimation(DesignTokens.springBouncy) {
+                                _ = tabManager.openNewTab()
+                            }
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.primary.opacity(0.85))
+                                .frame(width: DesignTokens.liquidGlassTabBarHeight, height: DesignTokens.liquidGlassTabBarHeight)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(FiloJellyButtonStyle(scaleDown: 0.86))
+                        .filoGlassCapsule(interactive: true)
+                        .help("新建标签页 (⌘T)")
+
+                        if let capacityBytes = activeAvailableCapacity {
+                            HStack(spacing: 4) {
+                                Image(systemName: "internaldrive")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
+                                Text("可用 \(FileFormatting.formatSize(capacityBytes))")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(height: DesignTokens.liquidGlassTabBarHeight)
+                            .filoGlassCapsule(interactive: false)
+                            .help("当前磁盘可用容量")
+                        }
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.top, DesignTokens.tabBarTopPadding)
+                .padding(.bottom, DesignTokens.tabBarBottomPadding)
+            } else {
+                HStack(spacing: 6) {
+                    scrollContent
+
+                    Button {
+                        withAnimation(DesignTokens.springBouncy) {
+                            _ = tabManager.openNewTab()
+                        }
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .frame(width: 26, height: 26)
+                    }
+                    .buttonStyle(FiloHeaderButtonStyle())
+                    .help("新建标签页 (⌘T)")
+
+                    if let capacityBytes = activeAvailableCapacity {
+                        HStack(spacing: 4) {
+                            Image(systemName: "internaldrive")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(FiloTheme.textTertiary)
+                            Text("可用 \(FileFormatting.formatSize(capacityBytes))")
+                                .font(.system(size: 11.5, weight: .regular))
+                                .foregroundStyle(FiloTheme.textTertiary)
+                                .monospacedDigit()
+                                .lineLimit(1)
+                        }
+                        .padding(.leading, 4)
+                        .padding(.trailing, 4)
+                        .help("当前磁盘可用容量")
+                    }
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 40)
+                .background(FiloTheme.surface)
+                .modifier(TabBarCardContainerModifier(embeddedInCard: embeddedInCard))
+            }
+        }
         .onAppear {
             visualSelectedTabID = tabManager.primarySelectedTab.id
             if fallbackCapacityBytes == nil {
@@ -211,7 +255,7 @@ struct TabBarView: View {
         }
         .onChange(of: tabManager.primarySelectedTab.id) { _, newID in
             if visualSelectedTabID != newID {
-                withAnimation(DesignTokens.springJelly) {
+                withAnimation(TabBarLayout.switchAnimation) {
                     visualSelectedTabID = newID
                 }
             }
@@ -247,7 +291,7 @@ struct TabBarView: View {
                     .fill(group.color.color)
                     .frame(width: 7, height: 7)
                 Text(group.name)
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(FiloFont.label)
                     .foregroundStyle(group.color.color)
                     .lineLimit(1)
                 if group.isCollapsed {
@@ -261,7 +305,11 @@ struct TabBarView: View {
             }
             .padding(.horizontal, 8)
             .frame(height: DesignTokens.tabBarHeight - 8)
-            .filoGlassCapsule(interactive: true, tint: group.color.color)
+            .filoCapsule(
+                fill: group.color.color.opacity(0.10),
+                stroke: group.color.color.opacity(0.24),
+                interactive: true
+            )
         }
         .buttonStyle(FiloJellyButtonStyle())
         .contextMenu {
@@ -299,12 +347,12 @@ struct TabBarView: View {
         TabItemView(
             tab: tab,
             width: width,
+            theme: settings.theme,
             isSelected: tab.id == selectedID,
             isHovering: hoveredTabID == tab.id,
             canClose: tabManager.tabs.count > 1,
             isFileDropTargeted: fileDropHoveredTabID == tab.id,
             groupColor: groupColor,
-            jellyPulsing: jellyPulseTabID == tab.id,
             namespace: tabGlassNamespace,
             onHoverChange: { hovering in
                 withAnimation(TabBarLayout.hoverAnimation) {
@@ -316,23 +364,16 @@ struct TabBarView: View {
                 }
             },
             onSelect: {
-                // Switch underlying AppKit file browser immediately (zero cross-window animation lag),
-                // while letting the top Liquid Glass tab pill glide & bounce like jelly.
+                guard tab.id != tabManager.primarySelectedTab.id || tabManager.activePaneIndex != 0 else { return }
+                // Switch underlying AppKit file browser immediately without animating content,
+                // while gliding the Liquid Glass tab pill smoothly in a single pass.
                 var instant = Transaction()
                 instant.disablesAnimations = true
                 withTransaction(instant) {
                     tabManager.selectTab(id: tab.id)
                 }
-                withAnimation(DesignTokens.springJelly) {
+                withAnimation(TabBarLayout.switchAnimation) {
                     visualSelectedTabID = tab.id
-                    jellyPulseTabID = tab.id
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
-                    withAnimation(DesignTokens.springJelly) {
-                        if jellyPulseTabID == tab.id {
-                            jellyPulseTabID = nil
-                        }
-                    }
                 }
             },
             onClose: {
@@ -419,13 +460,14 @@ struct TabBarView: View {
     private var createGroupSheet: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("新建标签分组")
-                .font(.headline)
+                .font(FiloFont.title)
+                .foregroundStyle(FiloTheme.textPrimary)
             TextField("分组名称（如：设计稿、项目 A）", text: $newGroupName)
                 .textFieldStyle(.roundedBorder)
             HStack(spacing: 8) {
                 Text("配色")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(FiloFont.caption)
+                    .foregroundStyle(FiloTheme.textSecondary)
                 ForEach(FinderTag.allCases) { tag in
                     Button {
                         newGroupColor = tag
@@ -443,7 +485,7 @@ struct TabBarView: View {
             HStack {
                 Spacer()
                 Button("取消") { newGroupTargetTabID = nil }
-                    .filoGlassButton()
+                    .filoButton()
                 Button("创建") {
                     let name = newGroupName.trimmingCharacters(in: .whitespacesAndNewlines)
                     tabManager.createGroup(
@@ -454,7 +496,7 @@ struct TabBarView: View {
                     newGroupTargetTabID = nil
                 }
                 .keyboardShortcut(.defaultAction)
-                .filoGlassButton(prominent: true)
+                .filoButton(prominent: true)
             }
         }
         .padding(18)
@@ -464,13 +506,14 @@ struct TabBarView: View {
     private var renameGroupSheet: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("重命名标签分组")
-                .font(.headline)
+                .font(FiloFont.title)
+                .foregroundStyle(FiloTheme.textPrimary)
             TextField("分组名称", text: $renameGroupText)
                 .textFieldStyle(.roundedBorder)
             HStack {
                 Spacer()
                 Button("取消") { renamingGroupID = nil }
-                    .filoGlassButton()
+                    .filoButton()
                 Button("保存") {
                     if let gid = renamingGroupID {
                         tabManager.renameGroup(id: gid, name: renameGroupText)
@@ -478,7 +521,7 @@ struct TabBarView: View {
                     renamingGroupID = nil
                 }
                 .keyboardShortcut(.defaultAction)
-                .filoGlassButton(prominent: true)
+                .filoButton(prominent: true)
             }
         }
         .padding(18)
@@ -495,16 +538,27 @@ private enum TabBarLayout {
     static let maxWidth: CGFloat = 204
     static let itemSpacing: CGFloat = 4
     static let containerPadding: CGFloat = 3
+    static let switchAnimation = Animation.spring(duration: 0.34, bounce: 0.34)
     static let hoverAnimation = Animation.spring(duration: 0.24, bounce: 0.14)
 
     private static let regularTitleFont = NSFont.systemFont(ofSize: 12, weight: .regular)
     private static let semiboldTitleFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
     private static let groupTitleFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
     private static let groupCountFont = NSFont.systemFont(ofSize: 9.5, weight: .bold)
+    private static var titleWidthCache: [String: CGFloat] = [:]
 
     static func measureTitleWidth(_ title: String, isSelected: Bool) -> CGFloat {
+        let key = isSelected ? "b:\(title)" : "r:\(title)"
+        if let cached = titleWidthCache[key] {
+            return cached
+        }
         let font = isSelected ? semiboldTitleFont : regularTitleFont
-        return ceil((title as NSString).size(withAttributes: [.font: font]).width)
+        let width = ceil((title as NSString).size(withAttributes: [.font: font]).width)
+        if titleWidthCache.count > 500 {
+            titleWidthCache.removeAll(keepingCapacity: true)
+        }
+        titleWidthCache[key] = width
+        return width
     }
 
     static func groupChipWidth(name: String, count: Int, isCollapsed: Bool) -> CGFloat {
@@ -626,12 +680,12 @@ private enum TabBarLayout {
 private struct TabItemView: View {
     @ObservedObject var tab: BrowserTab
     let width: CGFloat
+    let theme: AppTheme
     let isSelected: Bool
     let isHovering: Bool
     let canClose: Bool
     let isFileDropTargeted: Bool
     let groupColor: FinderTag?
-    let jellyPulsing: Bool
     let namespace: Namespace.ID
     let onHoverChange: (Bool) -> Void
     let onSelect: () -> Void
@@ -654,15 +708,16 @@ private struct TabItemView: View {
     }
 
     var body: some View {
+        let isGlass = (theme == .liquidGlass)
         Button(action: onSelect) {
             HStack(spacing: contentSpacing) {
                 ZStack {
                     if canClose && isHovering {
                         Image(systemName: "xmark")
                             .font(.system(size: 8.5, weight: .bold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(isGlass ? .secondary : FiloTheme.textSecondary)
                             .frame(width: 15, height: 15)
-                            .background(Circle().fill(Color.primary.opacity(0.10)))
+                            .background(Circle().fill(isGlass ? Color.primary.opacity(0.08) : FiloTheme.surfaceHover))
                             .highPriorityGesture(
                                 TapGesture().onEnded { onClose() }
                             )
@@ -677,7 +732,7 @@ private struct TabItemView: View {
                 if showsTitle {
                     Text(tab.title)
                         .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
-                        .foregroundStyle(isSelected ? .primary : .secondary)
+                        .foregroundStyle(isGlass ? (isSelected ? .primary : .secondary) : (isSelected ? FiloTheme.accent : FiloTheme.textSecondary))
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .transition(.opacity)
@@ -686,33 +741,42 @@ private struct TabItemView: View {
                 }
             }
             .padding(.horizontal, horizontalPadding)
-            .frame(width: width, height: DesignTokens.tabBarHeight - 6, alignment: isCompact ? .center : .leading)
+            .frame(width: width, height: 28, alignment: isCompact ? .center : .leading)
             .clipped()
             .background {
-                if isSelected {
-                    // Native macOS 26 interactive Liquid Glass capsule morphs smoothly across tabs like jelly.
-                    Color.clear
-                        .filoGlassCapsule(
-                            interactive: true,
-                            tint: isFileDropTargeted ? .accentColor : (groupColor?.color ?? .accentColor.opacity(0.18))
-                        )
-                        .matchedGeometryEffect(id: "filoActiveTabPill", in: namespace)
-                        .filoGlassID("filoActiveTabPill", in: namespace)
-                        .shadow(color: Color.black.opacity(0.10), radius: 5, y: 1.5)
-                } else if isFileDropTargeted {
-                    Capsule()
-                        .fill(Color.accentColor.opacity(0.22))
-                        .overlay(Capsule().strokeBorder(Color.accentColor.opacity(0.75), lineWidth: 0.9))
-                } else if isHovering {
-                    Capsule()
-                        .fill(Color.primary.opacity(0.06))
+                if isGlass {
+                    if isSelected {
+                        Color.clear
+                            .filoGlassCapsule(
+                                interactive: true,
+                                tint: isFileDropTargeted ? .accentColor : (groupColor?.color ?? .accentColor.opacity(0.18))
+                            )
+                            .matchedGeometryEffect(id: "filoActiveTabPill", in: namespace)
+                            .shadow(color: Color.black.opacity(0.10), radius: 5, y: 1.5)
+                    } else if isFileDropTargeted {
+                        Capsule()
+                            .fill(Color.accentColor.opacity(0.22))
+                            .overlay(Capsule().strokeBorder(Color.accentColor.opacity(0.75), lineWidth: 0.9))
+                    } else if isHovering {
+                        Capsule()
+                            .fill(Color.primary.opacity(0.06))
+                    }
+                } else {
+                    let pill = RoundedRectangle(cornerRadius: FiloTheme.radiusChip, style: .continuous)
+                    if isSelected {
+                        pill
+                            .fill(isFileDropTargeted ? FiloTheme.accent.opacity(0.22) : FiloTheme.accentSoft)
+                            .matchedGeometryEffect(id: "filoActiveTabPill", in: namespace)
+                    } else if isFileDropTargeted {
+                        pill
+                            .fill(FiloTheme.accentSoft)
+                            .overlay(pill.strokeBorder(FiloTheme.accentBorder, lineWidth: 1))
+                    } else if isHovering {
+                        pill.fill(FiloTheme.surfaceHover)
+                    }
                 }
             }
-            .scaleEffect(
-                x: jellyPulsing ? 1.07 : 1.0,
-                y: jellyPulsing ? 0.91 : 1.0
-            )
-            .contentShape(Capsule())
+            .contentShape(RoundedRectangle(cornerRadius: isGlass ? 14 : FiloTheme.radiusChip, style: .continuous))
         }
         .buttonStyle(FiloJellyButtonStyle(scaleDown: 0.93))
         .help(tab.location.canonicalPath)
@@ -721,6 +785,7 @@ private struct TabItemView: View {
 
     @ViewBuilder
     private var tabIcon: some View {
+        let isGlass = (theme == .liquidGlass)
         switch tab.location {
         case .tag(let tag):
             Circle()
@@ -728,8 +793,26 @@ private struct TabItemView: View {
                 .frame(width: 8, height: 8)
         default:
             Image(systemName: tab.location.systemImageName)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(tab.location.isArchive ? .orange : (groupColor?.color ?? (isSelected ? Color.accentColor : .secondary)))
+                .font(FiloFont.label)
+                .foregroundStyle(
+                    isGlass
+                        ? (tab.location.isArchive ? Color.orange : (groupColor?.color ?? (isSelected ? Color.accentColor : Color.secondary)))
+                        : (groupColor?.color ?? (isSelected ? FiloTheme.accent : FiloTheme.textSecondary))
+                )
+        }
+    }
+}
+
+private struct TabBarCardContainerModifier: ViewModifier {
+    let embeddedInCard: Bool
+
+    func body(content: Content) -> some View {
+        if embeddedInCard {
+            content
+        } else {
+            content
+                .clipShape(RoundedRectangle(cornerRadius: FiloTheme.radiusCard, style: .continuous))
+                .filoCard(cornerRadius: FiloTheme.radiusCard)
         }
     }
 }

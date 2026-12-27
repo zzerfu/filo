@@ -3,6 +3,8 @@ import FiloCore
 import SwiftUI
 
 struct FileTableView: NSViewRepresentable {
+    let tabID: UUID
+    let itemsRevision: Int
     let items: [FileItem]
     @Binding var selection: Set<String>
     @Binding var pendingRenameID: String?
@@ -13,6 +15,7 @@ struct FileTableView: NSViewRepresentable {
     let cutPaths: Set<String>
     let topInset: CGFloat
     let bottomInset: CGFloat
+    var theme: AppTheme = .duoGit
     let actions: BrowserActions
     let onSortChange: (SortField) -> Void
 
@@ -31,7 +34,7 @@ struct FileTableView: NSViewRepresentable {
         scrollView.borderType = .noBorder
         scrollView.focusRingType = .none
         scrollView.drawsBackground = true
-        scrollView.backgroundColor = .controlBackgroundColor
+        scrollView.backgroundColor = theme == .liquidGlass ? .controlBackgroundColor : .filoSurface
         scrollView.automaticallyAdjustsContentInsets = false
         let side = Self.sideMargin
         scrollView.contentInsets = NSEdgeInsets(top: topInset, left: side, bottom: bottomInset, right: side)
@@ -40,14 +43,16 @@ struct FileTableView: NSViewRepresentable {
         let tableView = FiloNSTableView()
         tableView.focusRingType = .none
         tableView.coordinator = context.coordinator
+        tableView.theme = theme
         tableView.style = .inset
         tableView.usesAlternatingRowBackgroundColors = false
-        tableView.backgroundColor = .controlBackgroundColor
+        tableView.backgroundColor = theme == .liquidGlass ? .controlBackgroundColor : .filoSurface
         tableView.allowsMultipleSelection = true
         tableView.allowsEmptySelection = true
         tableView.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
-        tableView.rowHeight = 26
-        tableView.intercellSpacing = NSSize(width: 6, height: 2)
+        tableView.rowHeight = theme == .liquidGlass ? 26 : 30
+        tableView.intercellSpacing = NSSize(width: 6, height: theme == .liquidGlass ? 2 : 0)
+        tableView.headerView = theme == .liquidGlass ? NSTableHeaderView() : FiloTableHeaderView()
         tableView.draggingDestinationFeedbackStyle = .regular
         tableView.setDraggingSourceOperationMask([.copy, .move, .delete], forLocal: true)
         tableView.setDraggingSourceOperationMask([.copy, .move, .delete], forLocal: false)
@@ -56,33 +61,32 @@ struct FileTableView: NSViewRepresentable {
         tableView.registerForDraggedTypes(dropTypes)
 
         let nameCol = NSTableColumn(identifier: .init("name"))
-        nameCol.title = "名称"
+        nameCol.headerCell = FiloTableHeaderCell(title: "名称", alignment: .left)
         nameCol.minWidth = 100
         nameCol.width = 240
         nameCol.resizingMask = [.autoresizingMask, .userResizingMask]
         nameCol.sortDescriptorPrototype = NSSortDescriptor(key: SortField.name.rawValue, ascending: true)
 
         let dateCol = NSTableColumn(identifier: .init("dateModified"))
-        dateCol.title = "修改日期"
+        dateCol.headerCell = FiloTableHeaderCell(title: "修改日期", alignment: .left)
         dateCol.minWidth = 84
         dateCol.width = 132
         dateCol.sortDescriptorPrototype = NSSortDescriptor(key: SortField.dateModified.rawValue, ascending: false)
 
         let sizeCol = NSTableColumn(identifier: .init("size"))
-        sizeCol.title = "大小"
+        sizeCol.headerCell = FiloTableHeaderCell(title: "大小", alignment: .right)
         sizeCol.minWidth = 56
         sizeCol.width = 76
-        sizeCol.headerCell.alignment = .right
         sizeCol.sortDescriptorPrototype = NSSortDescriptor(key: SortField.size.rawValue, ascending: false)
 
         let kindCol = NSTableColumn(identifier: .init("kind"))
-        kindCol.title = "种类"
+        kindCol.headerCell = FiloTableHeaderCell(title: "种类", alignment: .left)
         kindCol.minWidth = 68
         kindCol.width = 108
         kindCol.sortDescriptorPrototype = NSSortDescriptor(key: SortField.kind.rawValue, ascending: true)
 
         let locationCol = NSTableColumn(identifier: .init("location"))
-        locationCol.title = "位置"
+        locationCol.headerCell = FiloTableHeaderCell(title: "位置", alignment: .left)
         locationCol.minWidth = 90
         locationCol.width = 150
         locationCol.isHidden = !showLocationColumn
@@ -92,6 +96,7 @@ struct FileTableView: NSViewRepresentable {
         tableView.addTableColumn(sizeCol)
         tableView.addTableColumn(kindCol)
         tableView.addTableColumn(locationCol)
+        Self.applyHeaderStyle(for: theme, to: tableView)
 
         tableView.delegate = context.coordinator
         tableView.dataSource = context.coordinator
@@ -131,17 +136,37 @@ struct FileTableView: NSViewRepresentable {
             locationCol.isHidden = !showLocationColumn
         }
 
-        let needsReload = !coordinator.hasLoadedOnce || coordinator.items != items || coordinator.cutPaths != cutPaths
+        let themeChanged = coordinator.lastTheme != theme
+        if themeChanged {
+            coordinator.lastTheme = theme
+            scrollView.backgroundColor = theme == .liquidGlass ? .controlBackgroundColor : .filoSurface
+            tableView.theme = theme
+            tableView.backgroundColor = theme == .liquidGlass ? .controlBackgroundColor : .filoSurface
+            tableView.rowHeight = theme == .liquidGlass ? 26 : 30
+            tableView.intercellSpacing = NSSize(width: 6, height: theme == .liquidGlass ? 2 : 0)
+            tableView.headerView = theme == .liquidGlass ? NSTableHeaderView() : FiloTableHeaderView()
+            Self.applyHeaderStyle(for: theme, to: tableView)
+            tableView.needsDisplay = true
+        }
+
+        let needsReload = !coordinator.hasLoadedOnce
+            || coordinator.lastTabID != tabID
+            || coordinator.lastItemsRevision != itemsRevision
+            || coordinator.cutPaths != cutPaths
+            || themeChanged
         coordinator.items = items
         coordinator.cutPaths = cutPaths
 
         if needsReload {
             coordinator.hasLoadedOnce = true
+            coordinator.lastTabID = tabID
+            coordinator.lastItemsRevision = itemsRevision
             coordinator.isSyncingSelection = true
+            tableView.resetHover()
             tableView.reloadData()
             coordinator.syncTableSelection(to: selection)
             coordinator.isSyncingSelection = false
-        } else {
+        } else if !coordinator.isRenaming {
             let currentTableIDs = coordinator.selectedIDsInTable()
             if currentTableIDs != selection {
                 coordinator.isSyncingSelection = true
@@ -152,10 +177,31 @@ struct FileTableView: NSViewRepresentable {
 
         coordinator.applySortIndicator(field: sortField, order: sortOrder)
 
-        if let renameID = pendingRenameID {
+        if let renameID = pendingRenameID, coordinator.queuedRenameID != renameID {
+            coordinator.queuedRenameID = renameID
             DispatchQueue.main.async {
-                coordinator.startInlineRename(itemID: renameID)
                 self.pendingRenameID = nil
+                coordinator.beginDeferredInlineRename(itemID: renameID)
+            }
+        }
+    }
+
+    private static func applyHeaderStyle(for theme: AppTheme, to tableView: NSTableView) {
+        let specs: [(String, String, NSTextAlignment)] = [
+            ("name", "名称", .left),
+            ("dateModified", "修改日期", .left),
+            ("size", "大小", .right),
+            ("kind", "种类", .left),
+            ("location", "位置", .left)
+        ]
+        for (id, title, alignment) in specs {
+            guard let col = tableView.tableColumn(withIdentifier: .init(id)) else { continue }
+            if theme == .liquidGlass {
+                let cell = NSTableHeaderCell(textCell: title)
+                cell.alignment = alignment
+                col.headerCell = cell
+            } else {
+                col.headerCell = FiloTableHeaderCell(title: title, alignment: alignment)
             }
         }
     }
@@ -169,8 +215,13 @@ struct FileTableView: NSViewRepresentable {
         var cutPaths: Set<String> = []
         weak var tableView: FiloNSTableView?
         var hasLoadedOnce = false
+        var lastTabID: UUID?
+        var lastItemsRevision: Int = 0
+        var lastTheme: AppTheme?
         var isSyncingSelection = false
+        var queuedRenameID: String?
         private var renamingItemID: String?
+        var isRenaming: Bool { renamingItemID != nil }
         private var isUpdatingSortIndicator = false
         private var draggedItems: [FileItem] = []
         private let promiseQueue: OperationQueue = {
@@ -179,20 +230,9 @@ struct FileTableView: NSViewRepresentable {
             q.qualityOfService = .userInitiated
             return q
         }()
-        private let iconCache: NSCache<NSString, NSImage> = {
-            let cache = NSCache<NSString, NSImage>()
-            cache.countLimit = 800
-            return cache
-        }()
 
         private func cachedIcon(for item: FileItem) -> NSImage {
-            let key = item.id as NSString
-            if let cached = iconCache.object(forKey: key) {
-                return cached
-            }
-            let image = item.icon(size: 18)
-            iconCache.setObject(image, forKey: key)
-            return image
+            FileIconCache.shared.icon(for: item, size: 18)
         }
 
         init(parent: FileTableView) {
@@ -207,12 +247,17 @@ struct FileTableView: NSViewRepresentable {
 
         func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
             let identifier = NSUserInterfaceItemIdentifier("FiloTableRowView")
+            let rowView: FiloTableRowView
             if let existing = tableView.makeView(withIdentifier: identifier, owner: self) as? FiloTableRowView {
-                return existing
+                rowView = existing
+            } else {
+                rowView = FiloTableRowView()
+                rowView.identifier = identifier
+                rowView.backgroundColor = .clear
             }
-            let rowView = FiloTableRowView()
-            rowView.identifier = identifier
-            rowView.backgroundColor = .clear
+            rowView.theme = parent.theme
+            rowView.showsBottomSeparator = (row + 1 < items.count)
+            rowView.isHovered = (parent.theme == .duoGit) && (row == (tableView as? FiloNSTableView)?.hoveredRow)
             return rowView
         }
 
@@ -220,35 +265,38 @@ struct FileTableView: NSViewRepresentable {
             guard row >= 0 && row < items.count, let columnID = tableColumn?.identifier else { return nil }
             let item = items[row]
             let isCut = item.url.map { cutPaths.contains($0.standardizedFileURL.path) } ?? false
+            let isGlass = (parent.theme == .liquidGlass)
+            let secondaryColor: NSColor = isGlass ? .secondaryLabelColor : .filoTextSecondary
 
             switch columnID.rawValue {
             case "name":
                 let identifier = NSUserInterfaceItemIdentifier("FiloNameCell")
                 let cell = (tableView.makeView(withIdentifier: identifier, owner: self) as? NameCellView) ?? NameCellView(identifier: identifier)
-                cell.configure(item: item, icon: cachedIcon(for: item), isCut: isCut, delegate: self)
+                cell.keepsNormalBackgroundStyle = !isGlass
+                cell.configure(item: item, icon: cachedIcon(for: item), isCut: isCut, isGlass: isGlass, delegate: self)
                 return cell
 
             case "dateModified":
-                let cell = makeTextCell(tableView: tableView, id: "FiloDateCell", alignment: .left, color: .secondaryLabelColor)
+                let cell = makeTextCell(tableView: tableView, id: "FiloDateCell", alignment: .left, color: secondaryColor, isGlass: isGlass)
                 cell.textField?.stringValue = FileFormatting.formatDate(item.modificationDate)
                 cell.alphaValue = isCut ? 0.45 : 1.0
                 return cell
 
             case "size":
-                let cell = makeTextCell(tableView: tableView, id: "FiloSizeCell", alignment: .right, color: .secondaryLabelColor)
+                let cell = makeTextCell(tableView: tableView, id: "FiloSizeCell", alignment: .right, color: secondaryColor, isGlass: isGlass)
                 cell.textField?.stringValue = FileFormatting.formatSize(item.fileSize)
                 cell.textField?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
                 cell.alphaValue = isCut ? 0.45 : 1.0
                 return cell
 
             case "kind":
-                let cell = makeTextCell(tableView: tableView, id: "FiloKindCell", alignment: .left, color: .secondaryLabelColor)
+                let cell = makeTextCell(tableView: tableView, id: "FiloKindCell", alignment: .left, color: secondaryColor, isGlass: isGlass)
                 cell.textField?.stringValue = item.kindDescription
                 cell.alphaValue = isCut ? 0.45 : 1.0
                 return cell
 
             case "location":
-                let cell = makeTextCell(tableView: tableView, id: "FiloLocationCell", alignment: .left, color: .secondaryLabelColor)
+                let cell = makeTextCell(tableView: tableView, id: "FiloLocationCell", alignment: .left, color: secondaryColor, isGlass: isGlass)
                 cell.textField?.stringValue = item.parentPath
                 cell.textField?.lineBreakMode = .byTruncatingHead
                 cell.alphaValue = isCut ? 0.45 : 1.0
@@ -263,14 +311,18 @@ struct FileTableView: NSViewRepresentable {
             tableView: NSTableView,
             id: String,
             alignment: NSTextAlignment,
-            color: NSColor
-        ) -> NSTableCellView {
+            color: NSColor,
+            isGlass: Bool
+        ) -> FiloTableCellView {
             let identifier = NSUserInterfaceItemIdentifier(id)
-            if let existing = tableView.makeView(withIdentifier: identifier, owner: self) as? NSTableCellView {
+            if let existing = tableView.makeView(withIdentifier: identifier, owner: self) as? FiloTableCellView {
+                existing.keepsNormalBackgroundStyle = !isGlass
+                existing.textField?.textColor = color
                 return existing
             }
-            let cell = NSTableCellView()
+            let cell = FiloTableCellView()
             cell.identifier = identifier
+            cell.keepsNormalBackgroundStyle = !isGlass
             let label = NSTextField(labelWithString: "")
             label.translatesAutoresizingMaskIntoConstraints = false
             label.font = .systemFont(ofSize: 12)
@@ -436,18 +488,21 @@ struct FileTableView: NSViewRepresentable {
         ) -> Bool {
             let destURL: URL?
             if row >= 0 && row < items.count, items[row].isNavigableFolder, let folderURL = items[row].url {
-                destURL = folderURL
+                destURL = items[row].resolvedTargetDirectoryURL ?? folderURL
             } else {
                 destURL = parent.currentLocation.directoryURL
             }
-            guard let destination = destURL else { return false }
+            guard let rawDest = destURL else { return false }
+            let destination = FileOperations.resolveDestinationDirectory(rawDest)
 
             if let urls = info.draggingPasteboard.readObjects(
                 forClasses: [NSURL.self],
                 options: [.urlReadingFileURLsOnly: true]
             ) as? [URL], !urls.isEmpty {
                 let isCopy = NSEvent.modifierFlags.contains(.option)
-                parent.actions.dropFiles(urls, destination, isCopy)
+                DispatchQueue.main.async { [weak self] in
+                    self?.parent.actions.dropFiles(urls, destination, isCopy)
+                }
                 return true
             }
 
@@ -473,19 +528,56 @@ struct FileTableView: NSViewRepresentable {
 
         // MARK: - Inline Rename
 
-        func startInlineRename(itemID: String) {
+        func beginDeferredInlineRename(itemID: String) {
+            if queuedRenameID == itemID {
+                queuedRenameID = nil
+            }
+            startInlineRename(itemID: itemID, attempt: 0)
+        }
+
+        func startInlineRename(itemID: String, attempt: Int = 0) {
             guard let tableView,
                   let row = items.firstIndex(where: { $0.id == itemID }),
                   items[row].url != nil else {
                 return
             }
-            tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            let targetIndexes = IndexSet(integer: row)
+            if tableView.selectedRowIndexes != targetIndexes {
+                isSyncingSelection = true
+                tableView.selectRowIndexes(targetIndexes, byExtendingSelection: false)
+                isSyncingSelection = false
+            }
             tableView.scrollRowToVisible(row)
+            tableView.layoutSubtreeIfNeeded()
+
             guard let cell = tableView.view(atColumn: 0, row: row, makeIfNecessary: true) as? NameCellView else {
+                if attempt < 3 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
+                        self?.startInlineRename(itemID: itemID, attempt: attempt + 1)
+                    }
+                }
                 return
             }
+
+            // Already actively editing this exact cell; avoid re-calling makeFirstResponder which
+            // would resign the live field editor and immediately end editing.
+            if renamingItemID == itemID,
+               let editor = cell.textField?.currentEditor(),
+               tableView.window?.firstResponder === editor {
+                return
+            }
+
+            if let window = tableView.window, !window.isKeyWindow {
+                window.makeKey()
+            }
+
             renamingItemID = itemID
-            cell.beginEditing(item: items[row])
+            let focused = cell.beginEditing(item: items[row])
+            if !focused && attempt < 3 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                    self?.startInlineRename(itemID: itemID, attempt: attempt + 1)
+                }
+            }
         }
 
         func controlTextDidEndEditing(_ obj: Notification) {
@@ -587,8 +679,8 @@ final class FiloTableScrollView: NSScrollView {
         if marqueeView == nil {
             let v = NSView(frame: rect)
             v.wantsLayer = true
-            v.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.14).cgColor
-            v.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.85).cgColor
+            v.layer?.backgroundColor = NSColor.filoAccentSoft.cgColor
+            v.layer?.borderColor = NSColor.filoAccent.cgColor
             v.layer?.borderWidth = 1.0
             v.layer?.cornerRadius = 6.0
             v.layer?.cornerCurve = .continuous
@@ -600,15 +692,139 @@ final class FiloTableScrollView: NSScrollView {
         }
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        marqueeView?.layer?.backgroundColor = NSColor.filoAccentSoft.cgColor
+        marqueeView?.layer?.borderColor = NSColor.filoAccent.cgColor
+    }
+
     fileprivate func hideMarquee() {
         marqueeView?.isHidden = true
+    }
+}
+
+final class FiloTableHeaderCell: NSTableHeaderCell {
+    convenience init(title: String, alignment: NSTextAlignment) {
+        self.init(textCell: title)
+        self.alignment = alignment
+        self.font = .systemFont(ofSize: 11.5, weight: .medium)
+        self.lineBreakMode = .byTruncatingTail
+    }
+
+    override func draw(withFrame cellFrame: NSRect, in controlView: NSView) {
+        NSColor.filoSurface.setFill()
+        cellFrame.fill()
+        drawInterior(withFrame: cellFrame, in: controlView)
+    }
+
+    override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = alignment
+        paragraph.lineBreakMode = .byTruncatingTail
+
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 11.5, weight: .medium),
+            .foregroundColor: NSColor.filoTextTertiary,
+            .paragraphStyle: paragraph
+        ]
+        let attributed = NSAttributedString(string: stringValue, attributes: attributes)
+        let textSize = attributed.size()
+        let rightReserve: CGFloat = (alignment == .right) ? 14 : 18
+        let insetRect = NSRect(
+            x: cellFrame.minX + 6,
+            y: cellFrame.minY + floor((cellFrame.height - textSize.height) / 2),
+            width: max(0, cellFrame.width - 6 - rightReserve),
+            height: ceil(textSize.height)
+        )
+        attributed.draw(in: insetRect)
+    }
+
+    override func drawSortIndicator(withFrame cellFrame: NSRect, in controlView: NSView, ascending: Bool, priority: Int) {
+        guard priority == 0 else { return }
+        let symbolName = ascending ? "chevron.up" : "chevron.down"
+        let config = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
+        guard let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+            .withSymbolConfiguration(config) else {
+            return
+        }
+        let tinted = NSImage(size: image.size, flipped: false) { rect in
+            image.draw(in: rect)
+            NSColor.filoTextTertiary.set()
+            rect.fill(using: .sourceAtop)
+            return true
+        }
+        let drawX = cellFrame.maxX - tinted.size.width - 6
+        let drawY = cellFrame.minY + floor((cellFrame.height - tinted.size.height) / 2)
+        tinted.draw(in: NSRect(x: drawX, y: drawY, width: tinted.size.width, height: tinted.size.height))
+    }
+}
+
+final class FiloTableHeaderView: NSTableHeaderView {
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.filoSurface.setFill()
+        dirtyRect.fill()
+        super.draw(dirtyRect)
+        NSColor.filoHairline.setFill()
+        NSRect(x: 0, y: bounds.maxY - 1, width: bounds.width, height: 1).fill()
     }
 }
 
 final class FiloNSTableView: NSTableView {
     static let sideMarqueeInset: CGFloat = 10
     weak var coordinator: FileTableView.Coordinator?
+    var theme: AppTheme = .duoGit
     private var lastAdaptiveWidth: CGFloat = 0
+    private(set) var hoveredRow: Int = -1
+    private var hoverTrackingArea: NSTrackingArea?
+
+    func resetHover() {
+        updateHoveredRow(-1)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = hoverTrackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeInActiveApp, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        guard theme == .duoGit else {
+            if hoveredRow != -1 { updateHoveredRow(-1) }
+            return
+        }
+        let pt = convert(event.locationInWindow, from: nil)
+        let next = row(at: pt)
+        updateHoveredRow(next)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        updateHoveredRow(-1)
+    }
+
+    private func updateHoveredRow(_ next: Int) {
+        guard next != hoveredRow else { return }
+        let previous = hoveredRow
+        hoveredRow = next
+        if previous >= 0 && previous < numberOfRows,
+           let prevView = rowView(atRow: previous, makeIfNecessary: false) as? FiloTableRowView {
+            prevView.isHovered = false
+        }
+        if next >= 0 && next < numberOfRows,
+           let nextView = rowView(atRow: next, makeIfNecessary: false) as? FiloTableRowView {
+            nextView.isHovered = (theme == .duoGit)
+        }
+    }
 
     override func layout() {
         super.layout()
@@ -624,35 +840,41 @@ final class FiloNSTableView: NSTableView {
     }
 
     override func drawBackground(inClipRect clipRect: NSRect) {
-        // Fill opaque base first so translucent dark-mode alternating stripes never alpha-stack
-        // or leave stranded rounded caps across partial dirty rects during column/pane resizes.
-        NSColor.controlBackgroundColor.setFill()
-        clipRect.fill()
+        if theme == .liquidGlass {
+            // Native Finder alternating rounded zebra stripes on opaque controlBackgroundColor.
+            NSColor.controlBackgroundColor.setFill()
+            clipRect.fill()
 
-        let colors = NSColor.alternatingContentBackgroundColors
-        guard colors.count >= 2 else { return }
-        let stripeColor = colors[1]
-        let rowStride = rowHeight + intercellSpacing.height
-        guard rowStride > 0, bounds.width > 0 else { return }
+            let colors = NSColor.alternatingContentBackgroundColors
+            guard colors.count >= 2 else { return }
+            let stripeColor = colors[1]
+            let rowStride = rowHeight + intercellSpacing.height
+            guard rowStride > 0, bounds.width > 0 else { return }
 
-        let baseTop: CGFloat = numberOfRows > 0 ? rect(ofRow: 0).minY : 10.0
-        let firstRow = max(0, Int(floor((clipRect.minY - baseTop) / rowStride)))
-        let lastRow = max(firstRow, Int(ceil((clipRect.maxY - baseTop) / rowStride)))
+            let baseTop: CGFloat = numberOfRows > 0 ? rect(ofRow: 0).minY : 10.0
+            let firstRow = max(0, Int(floor((clipRect.minY - baseTop) / rowStride)))
+            let lastRow = max(firstRow, Int(ceil((clipRect.maxY - baseTop) / rowStride)))
 
-        stripeColor.setFill()
-        for row in firstRow...lastRow where row % 2 == 1 {
-            let rowRect = row < numberOfRows
-                ? rect(ofRow: row)
-                : NSRect(x: 0, y: baseTop + CGFloat(row) * rowStride, width: bounds.width, height: rowStride)
-            let stripeRect = NSRect(
-                x: 0,
-                y: rowRect.minY + 1,
-                width: bounds.width,
-                height: max(0, rowRect.height - 2)
-            )
-            guard stripeRect.intersects(clipRect) else { continue }
-            let radius = min(8.0, min(stripeRect.width, stripeRect.height) / 2.0)
-            NSBezierPath(roundedRect: stripeRect, xRadius: radius, yRadius: radius).fill()
+            stripeColor.setFill()
+            for row in firstRow...lastRow where row % 2 == 1 {
+                let rowRect = row < numberOfRows
+                    ? rect(ofRow: row)
+                    : NSRect(x: 0, y: baseTop + CGFloat(row) * rowStride, width: bounds.width, height: rowStride)
+                let stripeRect = NSRect(
+                    x: 0,
+                    y: rowRect.minY + 1,
+                    width: bounds.width,
+                    height: max(0, rowRect.height - 2)
+                )
+                guard stripeRect.intersects(clipRect) else { continue }
+                let radius = min(8.0, min(stripeRect.width, stripeRect.height) / 2.0)
+                NSBezierPath(roundedRect: stripeRect, xRadius: radius, yRadius: radius).fill()
+            }
+        } else {
+            // Pure DuoGit card background; per-row hover highlight and steady 1px hairlines
+            // are rendered directly by FiloTableRowView so they never flicker or drift out of sync.
+            NSColor.filoSurface.setFill()
+            clipRect.fill()
         }
     }
 
@@ -858,7 +1080,22 @@ final class FiloNSTableView: NSTableView {
     }
 }
 
-private final class NameCellView: NSTableCellView {
+/// In DuoGit mode selection is a soft pale blue tint so cells keep normal dark/light text;
+/// in Liquid Glass mode selection uses emphasized macOS system accent so text inverts normally.
+private class FiloTableCellView: NSTableCellView {
+    var keepsNormalBackgroundStyle: Bool = true
+
+    override var backgroundStyle: NSView.BackgroundStyle {
+        get { keepsNormalBackgroundStyle ? .normal : super.backgroundStyle }
+        set {
+            if !keepsNormalBackgroundStyle {
+                super.backgroundStyle = newValue
+            }
+        }
+    }
+}
+
+private final class NameCellView: FiloTableCellView {
     private let iconView = NSImageView()
     private let nameField = NSTextField()
     private let tagStack = NSStackView()
@@ -912,14 +1149,18 @@ private final class NameCellView: NSTableCellView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func configure(item: FileItem, icon: NSImage, isCut: Bool, delegate: NSTextFieldDelegate) {
+    func configure(item: FileItem, icon: NSImage, isCut: Bool, isGlass: Bool, delegate: NSTextFieldDelegate) {
         iconView.image = icon
         nameField.stringValue = item.displayName
         nameField.delegate = delegate
         nameField.isEditable = false
         nameField.isBordered = false
         nameField.drawsBackground = false
-        nameField.textColor = item.isHidden ? .secondaryLabelColor : .labelColor
+        if isGlass {
+            nameField.textColor = item.isHidden ? .secondaryLabelColor : .labelColor
+        } else {
+            nameField.textColor = item.isHidden ? .filoTextSecondary : .filoTextPrimary
+        }
         alphaValue = isCut ? 0.45 : 1.0
 
         let tags = Array(item.finderTags.prefix(3))
@@ -930,30 +1171,21 @@ private final class NameCellView: NSTableCellView {
                 $0.removeFromSuperview()
             }
             for tag in tags {
-                let dot = NSView()
-                dot.translatesAutoresizingMaskIntoConstraints = false
-                dot.wantsLayer = true
-                dot.layer?.backgroundColor = tag.nsColor.cgColor
-                dot.layer?.cornerRadius = 4.5
-                dot.layer?.borderColor = NSColor.white.withAlphaComponent(0.75).cgColor
-                dot.layer?.borderWidth = 0.8
-                NSLayoutConstraint.activate([
-                    dot.widthAnchor.constraint(equalToConstant: 9),
-                    dot.heightAnchor.constraint(equalToConstant: 9)
-                ])
-                tagStack.addArrangedSubview(dot)
+                tagStack.addArrangedSubview(FiloTagDotView(color: tag.nsColor, diameter: 9, borderWidth: 0.8))
             }
         }
     }
 
-    func beginEditing(item: FileItem) {
+    @discardableResult
+    func beginEditing(item: FileItem) -> Bool {
         nameField.stringValue = item.name
         nameField.isEditable = true
         nameField.isSelectable = true
         nameField.isBordered = true
         nameField.drawsBackground = true
         nameField.backgroundColor = .textBackgroundColor
-        window?.makeFirstResponder(nameField)
+
+        let didFocus = window?.makeFirstResponder(nameField) ?? false
 
         // Select filename stem without extension, just like macOS Finder.
         if let editor = nameField.currentEditor() {
@@ -966,16 +1198,65 @@ private final class NameCellView: NSTableCellView {
                 stemLength = ext.isEmpty ? full.length : max(0, full.length - ext.count - 1)
             }
             editor.selectedRange = NSRange(location: 0, length: stemLength)
+            return didFocus && (window?.firstResponder === editor)
         }
+        return false
     }
 }
 
-/// Custom table row view that renders rounded grouped selection highlights inside the inset margins.
+/// Custom table row view supporting both DuoGit steady 1px hairlines + soft blue selection
+/// and native Liquid Glass rounded grouped system selection.
 private final class FiloTableRowView: NSTableRowView {
     override var isOpaque: Bool { false }
 
+    var theme: AppTheme = .duoGit {
+        didSet {
+            if oldValue != theme {
+                needsDisplay = true
+            }
+        }
+    }
+
+    var isHovered: Bool = false {
+        didSet {
+            if oldValue != isHovered {
+                needsDisplay = true
+            }
+        }
+    }
+
+    var showsBottomSeparator: Bool = true {
+        didSet {
+            if oldValue != showsBottomSeparator {
+                needsDisplay = true
+            }
+        }
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        isHovered = false
+        showsBottomSeparator = true
+    }
+
     override func drawBackground(in dirtyRect: NSRect) {
-        // Alternating row stripes are drawn atomically by FiloNSTableView.drawBackground(inClipRect:).
+        guard theme == .duoGit else { return }
+
+        if isHovered && !isSelected {
+            NSColor.filoSurfaceSubtle.setFill()
+            let hoverRect = NSRect(
+                x: 0,
+                y: 1,
+                width: bounds.width,
+                height: max(0, bounds.height - (showsBottomSeparator ? 2 : 1))
+            )
+            NSBezierPath(roundedRect: hoverRect, xRadius: 8, yRadius: 8).fill()
+        }
+
+        if showsBottomSeparator && !isSelected && !isNextRowSelected {
+            NSColor.filoHairline.setFill()
+            NSRect(x: 8, y: bounds.maxY - 1, width: max(0, bounds.width - 16), height: 1).fill()
+        }
     }
 
     override var isSelected: Bool {
@@ -1004,9 +1285,14 @@ private final class FiloTableRowView: NSTableRowView {
             roundTop: !isPreviousRowSelected,
             roundBottom: !isNextRowSelected
         )
-        let color: NSColor = isEmphasized
-            ? .selectedContentBackgroundColor
-            : .unemphasizedSelectedContentBackgroundColor
+        let color: NSColor
+        if theme == .liquidGlass {
+            color = isEmphasized
+                ? .selectedContentBackgroundColor
+                : .unemphasizedSelectedContentBackgroundColor
+        } else {
+            color = isEmphasized ? .filoSelection : .filoSelectionInactive
+        }
         color.setFill()
         path.fill()
     }

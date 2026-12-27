@@ -4,15 +4,22 @@ import SwiftUI
 
 struct PathBarView: View {
     let location: BrowserLocation
+    var theme: AppTheme = .duoGit
     let onNavigate: (BrowserLocation) -> Void
     var onBeginEditPath: (() -> Void)? = nil
 
+    private var barHeight: CGFloat {
+        theme == .liquidGlass ? DesignTokens.liquidGlassPathBarHeight : DesignTokens.pathBarHeight
+    }
+
     var body: some View {
+        let isGlass = (theme == .liquidGlass)
         HStack(spacing: 0) {
             switch location {
             case .directory(let url):
                 NativePathControl(
                     url: url,
+                    barHeight: barHeight,
                     onSelectURL: { selected in
                         onNavigate(.directory(selected))
                     },
@@ -20,7 +27,7 @@ struct PathBarView: View {
                         onBeginEditPath?()
                     }
                 )
-                .padding(.leading, 10)
+                .padding(.leading, isGlass ? 10 : 2)
                 .padding(.trailing, 4)
 
             case .archive:
@@ -32,33 +39,33 @@ struct PathBarView: View {
                             } label: {
                                 HStack(spacing: 3) {
                                     Image(systemName: "folder.fill")
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(.secondary)
+                                        .font(FiloFont.caption)
+                                        .foregroundStyle(FiloTheme.textTertiary)
                                     Text(info.archiveURL.deletingLastPathComponent().lastPathComponent)
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(.secondary)
+                                        .font(FiloFont.body)
+                                        .foregroundStyle(FiloTheme.textSecondary)
                                 }
                             }
                             .buttonStyle(.plain)
 
                             ForEach(Array(location.archivePathSegments.enumerated()), id: \.offset) { idx, seg in
                                 Image(systemName: "chevron.right")
-                                    .font(.system(size: 8.5, weight: .semibold))
-                                    .foregroundStyle(.tertiary)
+                                    .font(FiloFont.label)
+                                    .foregroundStyle(FiloTheme.textTertiary)
 
                                 Button {
                                     onNavigate(seg.location)
                                 } label: {
                                     HStack(spacing: 3) {
                                         Image(systemName: idx == 0 ? "doc.zipper" : "folder.fill")
-                                            .font(.system(size: 10))
-                                            .foregroundStyle(idx == 0 ? .orange : .secondary)
+                                            .font(FiloFont.caption)
+                                            .foregroundStyle(idx == 0 ? FiloTheme.accent : FiloTheme.textTertiary)
                                         Text(seg.title)
                                             .font(.system(
-                                                size: 11.5,
+                                                size: 12.5,
                                                 weight: idx == location.archivePathSegments.count - 1 ? .semibold : .regular
                                             ))
-                                            .foregroundStyle(idx == location.archivePathSegments.count - 1 ? .primary : .secondary)
+                                            .foregroundStyle(idx == location.archivePathSegments.count - 1 ? FiloTheme.textPrimary : FiloTheme.textSecondary)
                                     }
                                 }
                                 .buttonStyle(.plain)
@@ -81,11 +88,11 @@ struct PathBarView: View {
                         .fill(tag.color)
                         .frame(width: 9, height: 9)
                     Text("标签：\(tag.displayName)")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.primary)
+                        .font(FiloFont.label)
+                        .foregroundStyle(FiloTheme.textPrimary)
                     Text("· 已授权位置 / 常用目录")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .font(FiloFont.caption)
+                        .foregroundStyle(FiloTheme.textSecondary)
                     Spacer()
                 }
                 .padding(.horizontal, 12)
@@ -98,9 +105,9 @@ struct PathBarView: View {
             if let onBeginEditPath {
                 Button(action: onBeginEditPath) {
                     Image(systemName: "pencil")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 24, height: DesignTokens.pathBarHeight - 6)
+                        .font(FiloFont.label)
+                        .foregroundStyle(isGlass ? .secondary : FiloTheme.textSecondary)
+                        .frame(width: 24, height: barHeight - 6)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -109,8 +116,20 @@ struct PathBarView: View {
             }
         }
         .frame(minWidth: 0, maxWidth: .infinity)
-        .frame(height: DesignTokens.pathBarHeight)
-        .filoGlassCapsule(interactive: true)
+        .frame(height: barHeight)
+        .modifier(PathBarGlassModifier(isGlass: isGlass))
+    }
+}
+
+private struct PathBarGlassModifier: ViewModifier {
+    let isGlass: Bool
+
+    func body(content: Content) -> some View {
+        if isGlass {
+            content.filoGlassCapsule(interactive: true)
+        } else {
+            content
+        }
     }
 }
 
@@ -118,6 +137,7 @@ struct PathBarView: View {
 /// Clicking a segment navigates to that folder; clicking blank space enters Windows-style manual path editing.
 struct NativePathControl: NSViewRepresentable {
     let url: URL
+    var barHeight: CGFloat = DesignTokens.pathBarHeight
     let onSelectURL: (URL) -> Void
     var onClickEmptyArea: (() -> Void)? = nil
 
@@ -127,11 +147,12 @@ struct NativePathControl: NSViewRepresentable {
 
     func makeNSView(context: Context) -> ClickableNSPathControl {
         let control = ClickableNSPathControl()
+        control.barHeight = barHeight
         control.pathStyle = .standard
         control.isEditable = false
         control.focusRingType = .none
         control.backgroundColor = .clear
-        control.font = NSFont.systemFont(ofSize: 11.5)
+        control.font = NSFont.systemFont(ofSize: 12)
         control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         control.setContentHuggingPriority(.defaultLow, for: .horizontal)
         control.target = context.coordinator
@@ -146,6 +167,10 @@ struct NativePathControl: NSViewRepresentable {
     func updateNSView(_ nsView: ClickableNSPathControl, context: Context) {
         context.coordinator.onSelectURL = onSelectURL
         context.coordinator.onClickEmptyArea = onClickEmptyArea
+        if nsView.barHeight != barHeight {
+            nsView.barHeight = barHeight
+            nsView.invalidateIntrinsicContentSize()
+        }
         if nsView.url?.standardizedFileURL != url.standardizedFileURL {
             nsView.url = url
         }
@@ -171,10 +196,11 @@ struct NativePathControl: NSViewRepresentable {
 }
 
 final class ClickableNSPathControl: NSPathControl {
+    var barHeight: CGFloat = DesignTokens.pathBarHeight
     var onEmptyAreaClick: (() -> Void)?
 
     override var intrinsicContentSize: NSSize {
-        NSSize(width: NSView.noIntrinsicMetric, height: DesignTokens.pathBarHeight)
+        NSSize(width: NSView.noIntrinsicMetric, height: barHeight)
     }
 
     override func mouseDown(with event: NSEvent) {

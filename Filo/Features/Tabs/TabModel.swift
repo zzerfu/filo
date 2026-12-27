@@ -21,8 +21,12 @@ public final class BrowserTab: ObservableObject, Identifiable {
     @Published public var backStack: [BrowserLocation] = []
     @Published public var forwardStack: [BrowserLocation] = []
 
-    @Published public var items: [FileItem] = []
-    @Published public var searchResults: [FileItem] = []
+    @Published public var items: [FileItem] = [] {
+        didSet { itemsRevision &+= 1 }
+    }
+    @Published public var searchResults: [FileItem] = [] {
+        didSet { searchRevision &+= 1 }
+    }
     @Published public var isSearching: Bool = false
     @Published public var isLoading: Bool = false
     @Published public var errorMessage: String?
@@ -34,6 +38,34 @@ public final class BrowserTab: ObservableObject, Identifiable {
     @Published public var searchScope: SearchScope = .currentFolder
     @Published public var pendingRenameID: String?
     @Published public var availableCapacityBytes: Int64?
+    /// Built-in installer layout of the mounted DMG this tab is browsing (nil for normal folders).
+    /// Kept while the volume stays mounted; cleared once the volume is detached.
+    @Published public var dmgLayout: DmgVolumeLayout?
+
+    private struct DisplayedItemsCacheKey: Equatable {
+        let isSearch: Bool
+        let revision: UInt64
+        let sortField: SortField?
+        let sortOrder: FileSortOrder?
+        let foldersFirst: Bool?
+    }
+
+    private var itemsRevision: UInt64 = 0
+    private var searchRevision: UInt64 = 0
+    private var cachedDisplayedKey: DisplayedItemsCacheKey?
+    private var cachedDisplayedItems: [FileItem] = []
+
+    /// Monotonic token covering both raw content and current sort criteria, enabling O(1) reload checks in AppKit views.
+    public var displayRevisionToken: Int {
+        var hasher = Hasher()
+        let activeSearch = isSearchActive
+        hasher.combine(activeSearch)
+        hasher.combine(activeSearch ? searchRevision : itemsRevision)
+        hasher.combine(settings?.sortField)
+        hasher.combine(settings?.sortOrder)
+        hasher.combine(settings?.foldersFirst)
+        return hasher.finalize()
+    }
 
     private var directoryMonitor: DirectoryMonitor?
     private var loadTask: Task<Void, Never>?
@@ -85,20 +117,38 @@ public final class BrowserTab: ObservableObject, Identifiable {
     }
 
     public var displayedItems: [FileItem] {
-        let base = isSearchActive ? searchResults : items
-        guard let settings else { return base }
-        return FileItem.sort(
-            base,
-            by: settings.sortField,
-            order: settings.sortOrder,
-            foldersFirst: settings.foldersFirst
+        let activeSearch = isSearchActive
+        let key = DisplayedItemsCacheKey(
+            isSearch: activeSearch,
+            revision: activeSearch ? searchRevision : itemsRevision,
+            sortField: settings?.sortField,
+            sortOrder: settings?.sortOrder,
+            foldersFirst: settings?.foldersFirst
         )
+        if cachedDisplayedKey == key {
+            return cachedDisplayedItems
+        }
+        let base = activeSearch ? searchResults : items
+        let sorted: [FileItem]
+        if let settings {
+            sorted = FileItem.sort(
+                base,
+                by: settings.sortField,
+                order: settings.sortOrder,
+                foldersFirst: settings.foldersFirst
+            )
+        } else {
+            sorted = base
+        }
+        cachedDisplayedKey = key
+        cachedDisplayedItems = sorted
+        return sorted
     }
 
     public var selectedItems: [FileItem] {
-        let active = displayedItems
         let idSet = selectedItemIDs
-        return active.filter { idSet.contains($0.id) }
+        guard !idSet.isEmpty else { return [] }
+        return displayedItems.filter { idSet.contains($0.id) }
     }
 
     public func navigate(to newLocation: BrowserLocation, recordHistory: Bool = true) {
@@ -116,6 +166,7 @@ public final class BrowserTab: ObservableObject, Identifiable {
         selectedItemIDs.removeAll()
         pendingRenameID = nil
         location = newLocation
+        pruneDmgLayout()
         reload(preservingSelection: false)
     }
 
@@ -126,6 +177,7 @@ public final class BrowserTab: ObservableObject, Identifiable {
         searchResults = []
         selectedItemIDs.removeAll()
         location = prev
+        pruneDmgLayout()
         reload(preservingSelection: false)
     }
 
@@ -136,6 +188,7 @@ public final class BrowserTab: ObservableObject, Identifiable {
         searchResults = []
         selectedItemIDs.removeAll()
         location = next
+        pruneDmgLayout()
         reload(preservingSelection: false)
     }
 
@@ -157,14 +210,19 @@ public final class BrowserTab: ObservableObject, Identifiable {
             archivePasswordHint = nil
             directoryMonitor?.watch(url: url)
             isLoading = true
+            let sortField = settings?.sortField ?? .name
+            let sortOrder = settings?.sortOrder ?? .ascending
+            let foldersFirst = settings?.foldersFirst ?? true
             let scopeToken = scopeManager?.beginAccess(to: [url])
             loadTask = Task { [weak self] in
                 let result: Result<([FileItem], Int64?), Error> = await Task.detached(priority: .userInitiated) {
                     defer { scopeToken?.endAccess() }
                     do {
                         let list = try FileOperations.listDirectory(url: url, showHidden: showHidden)
+                        let sorted = FileItem.sort(list, by: sortField, order: sortOrder, foldersFirst: foldersFirst)
+                        FileIconCache.shared.prewarm(items: sorted, size: 18, limit: 40)
                         let capacity = FileOperations.availableCapacity(for: url)
-                        return .success((list, capacity))
+                        return .success((sorted, capacity))
                     } catch {
                         return .failure(error)
                     }
@@ -175,10 +233,23 @@ public final class BrowserTab: ObservableObject, Identifiable {
                 switch result {
                 case .success(let (loaded, capacity)):
                     self.items = loaded
+                    if self.settings?.sortField == sortField,
+                       self.settings?.sortOrder == sortOrder,
+                       self.settings?.foldersFirst == foldersFirst {
+                        self.cachedDisplayedKey = DisplayedItemsCacheKey(
+                            isSearch: false,
+                            revision: self.itemsRevision,
+                            sortField: sortField,
+                            sortOrder: sortOrder,
+                            foldersFirst: foldersFirst
+                        )
+                        self.cachedDisplayedItems = loaded
+                    }
                     self.availableCapacityBytes = capacity
                     let validIDs = Set(loaded.map(\.id))
                     self.selectedItemIDs = previousSelection.intersection(validIDs)
                     self.errorMessage = nil
+                    self.maybeLoadExternalDmgLayout(for: url)
                 case .failure(let error):
                     self.items = []
                     self.errorMessage = error.localizedDescription
@@ -190,6 +261,9 @@ public final class BrowserTab: ObservableObject, Identifiable {
             isLoading = true
             availableCapacityBytes = nil
             archiveForceGBK = ArchiveBackendManager.shared.isForceGBK(for: archiveURL)
+            let sortField = settings?.sortField ?? .name
+            let sortOrder = settings?.sortOrder ?? .ascending
+            let foldersFirst = settings?.foldersFirst ?? true
             let scopeToken = scopeManager?.beginAccess(to: [archiveURL])
             loadTask = Task { [weak self] in
                 let result: Result<[FileItem], Error> = await Task.detached(priority: .userInitiated) {
@@ -200,7 +274,9 @@ public final class BrowserTab: ObservableObject, Identifiable {
                             innerPath: innerPath,
                             showHidden: showHidden
                         )
-                        return .success(list)
+                        let sorted = FileItem.sort(list, by: sortField, order: sortOrder, foldersFirst: foldersFirst)
+                        FileIconCache.shared.prewarm(items: sorted, size: 18, limit: 40)
+                        return .success(sorted)
                     } catch {
                         return .failure(error)
                     }
@@ -211,6 +287,18 @@ public final class BrowserTab: ObservableObject, Identifiable {
                 switch result {
                 case .success(let loaded):
                     self.items = loaded
+                    if self.settings?.sortField == sortField,
+                       self.settings?.sortOrder == sortOrder,
+                       self.settings?.foldersFirst == foldersFirst {
+                        self.cachedDisplayedKey = DisplayedItemsCacheKey(
+                            isSearch: false,
+                            revision: self.itemsRevision,
+                            sortField: sortField,
+                            sortOrder: sortOrder,
+                            foldersFirst: foldersFirst
+                        )
+                        self.cachedDisplayedItems = loaded
+                    }
                     let validIDs = Set(loaded.map(\.id))
                     self.selectedItemIDs = previousSelection.intersection(validIDs)
                     self.errorMessage = nil
@@ -369,6 +457,49 @@ public final class BrowserTab: ObservableObject, Identifiable {
         loadTask?.cancel()
         searchTask?.cancel()
         directoryMonitor?.stop()
+    }
+
+    /// Keeps the DMG layout while the volume stays mounted (so Back returns to the styled
+    /// installer view); drops it once the volume has been detached.
+    private func pruneDmgLayout() {
+        guard let layout = dmgLayout else { return }
+        if !FileManager.default.fileExists(atPath: layout.volumeRoot.path) {
+            dmgLayout = nil
+        }
+    }
+
+    /// Loads built-in `.DS_Store` installer layout for externally mounted read-only DMGs under `/Volumes/<name>`.
+    private func maybeLoadExternalDmgLayout(for url: URL) {
+        let clean = url.standardizedFileURL
+        let components = clean.pathComponents
+        guard components.count == 3, components[0] == "/", components[1] == "Volumes" else {
+            return
+        }
+        if dmgLayout?.volumeRoot.standardizedFileURL.path == clean.path {
+            return
+        }
+        let isFiloMounted = DmgMounter.shared.isMountedByFilo(mountPoint: clean) != nil
+        let isReadOnly = (try? clean.resourceValues(forKeys: [.volumeIsReadOnlyKey]).volumeIsReadOnly) == true
+        guard isFiloMounted || isReadOnly else { return }
+        let dsStore = clean.appendingPathComponent(".DS_Store")
+        guard FileManager.default.fileExists(atPath: dsStore.path) else { return }
+
+        let scopeToken = scopeManager?.beginAccess(to: [clean])
+        Task { [weak self] in
+            let layout = await Task.detached(priority: .userInitiated) { () -> DmgVolumeLayout? in
+                defer { scopeToken?.endAccess() }
+                return DmgVolumeLayout.read(volumeRoot: clean)
+            }.value
+            guard let self,
+                  let layout,
+                  self.location.directoryURL?.standardizedFileURL.path == clean.path else {
+                return
+            }
+            self.dmgLayout = layout
+            if self.viewModeOverride == nil {
+                self.viewModeOverride = .icon
+            }
+        }
     }
 
     private func searchRootsForTags() -> [URL] {

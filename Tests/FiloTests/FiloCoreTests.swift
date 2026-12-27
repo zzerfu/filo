@@ -5,6 +5,10 @@ import Testing
 
 @Suite("FiloCore Demo Tests")
 struct FiloCoreTests {
+    /// hdiutil attach/detach contends on disk arbitration when run concurrently
+    /// ("资源暂时不可用"); serialize the mount sections of all DMG tests.
+    private static let dmgMountLock = NSLock()
+
     private func makeTempDir() throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("FiloTests-\(UUID().uuidString)", isDirectory: true)
@@ -1255,6 +1259,8 @@ struct FiloCoreTests {
         p.waitUntilExit()
         #expect(p.terminationStatus == 0)
 
+        Self.dmgMountLock.lock()
+        defer { Self.dmgMountLock.unlock() }
         let info = try DmgMounter.shared.mount(dmgURL: dmgURL)
         defer { try? DmgMounter.shared.detach(dmgURL: dmgURL) }
 
@@ -1354,5 +1360,574 @@ struct FiloCoreTests {
                 // Expected
             }
         }
+    }
+
+    // MARK: - Name Conflict Policies
+
+    @Test("Replace policy takes the exact name (old item to Trash); default still keeps both")
+    func nameConflictPolicies() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let src = root.appendingPathComponent("src", isDirectory: true)
+        let dst = root.appendingPathComponent("dst", isDirectory: true)
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dst, withIntermediateDirectories: true)
+
+        // App-like bundles are directories — the real "drag into Applications" case.
+        let newApp = src.appendingPathComponent("Filo.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: newApp, withIntermediateDirectories: true)
+        try "new".write(to: newApp.appendingPathComponent("marker.txt"), atomically: true, encoding: .utf8)
+        let oldApp = dst.appendingPathComponent("Filo.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: oldApp, withIntermediateDirectories: true)
+        try "old".write(to: oldApp.appendingPathComponent("marker.txt"), atomically: true, encoding: .utf8)
+
+        #expect(FileOperations.conflictingNames(for: [newApp], in: dst, isMove: true) == ["Filo.app"])
+        // Moving within the same folder never conflicts with itself.
+        #expect(FileOperations.conflictingNames(for: [oldApp], in: dst, isMove: true).isEmpty)
+
+        let pairs = try FileOperations.moveItemsTrackingPairs([newApp], to: dst, conflictPolicy: .replace)
+        #expect(pairs.first?.to.lastPathComponent == "Filo.app")
+        #expect(try String(contentsOf: oldApp.appendingPathComponent("marker.txt"), encoding: .utf8) == "new")
+        #expect(!FileManager.default.fileExists(atPath: newApp.path))
+        #expect(!FileManager.default.fileExists(atPath: dst.appendingPathComponent("Filo 2.app").path))
+
+        // Default policy preserves the legacy auto-rename behavior.
+        let another = src.appendingPathComponent("Filo.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: another, withIntermediateDirectories: true)
+        let moved = try FileOperations.moveItems([another], to: dst)
+        #expect(moved.first?.lastPathComponent == "Filo 2.app")
+
+        // Copy + replace keeps the source and swaps destination content in place.
+        let copySrc = src.appendingPathComponent("note.txt")
+        try "v2".write(to: copySrc, atomically: true, encoding: .utf8)
+        let copyDst = dst.appendingPathComponent("note.txt")
+        try "v1".write(to: copyDst, atomically: true, encoding: .utf8)
+        let copied = try FileOperations.copyItems([copySrc], to: dst, conflictPolicy: .replace)
+        #expect(copied.first?.lastPathComponent == "note.txt")
+        #expect(try String(contentsOf: copyDst, encoding: .utf8) == "v2")
+        #expect(FileManager.default.fileExists(atPath: copySrc.path))
+        #expect(!FileManager.default.fileExists(atPath: dst.appendingPathComponent("note 拷贝.txt").path))
+
+        // Same-directory copy must never conflict with itself or trash the original.
+        #expect(FileOperations.conflictingNames(for: [copyDst], in: dst, isMove: false).isEmpty)
+        let selfCopied = try FileOperations.copyItems([copyDst], to: dst, conflictPolicy: .replace)
+        #expect(selfCopied.first?.lastPathComponent == "note 拷贝.txt")
+        #expect(FileManager.default.fileExists(atPath: copyDst.path))
+        #expect(try String(contentsOf: dst.appendingPathComponent("note 拷贝.txt"), encoding: .utf8) == "v2")
+
+        // Dropping onto a symlink (e.g. DMG's Applications -> /Applications) resolves the target and replaces cleanly.
+        let appsLink = root.appendingPathComponent("ApplicationsLink")
+        try FileManager.default.createSymbolicLink(atPath: appsLink.path, withDestinationPath: dst.path)
+        let linkSrc = src.appendingPathComponent("Linked.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: linkSrc, withIntermediateDirectories: true)
+        try "v2".write(to: linkSrc.appendingPathComponent("ver.txt"), atomically: true, encoding: .utf8)
+        let linkDst = dst.appendingPathComponent("Linked.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: linkDst, withIntermediateDirectories: true)
+        try "v1".write(to: linkDst.appendingPathComponent("ver.txt"), atomically: true, encoding: .utf8)
+
+        #expect(FileOperations.conflictingNames(for: [linkSrc], in: appsLink, isMove: false) == ["Linked.app"])
+        let linkCopied = try FileOperations.copyItems([linkSrc], to: appsLink, conflictPolicy: .replace)
+        #expect(linkCopied.first?.lastPathComponent == "Linked.app")
+        #expect(try String(contentsOf: linkDst.appendingPathComponent("ver.txt"), encoding: .utf8) == "v2")
+        #expect(!FileManager.default.fileExists(atPath: dst.appendingPathComponent("Linked 2.app").path))
+        #expect(!FileManager.default.fileExists(atPath: dst.appendingPathComponent("Linked 拷贝.app").path))
+    }
+
+    // MARK: - DMG Installer Layout (.DS_Store)
+
+    private func be32Data(_ value: UInt32) -> Data {
+        Data([
+            UInt8(truncatingIfNeeded: value >> 24),
+            UInt8(truncatingIfNeeded: value >> 16),
+            UInt8(truncatingIfNeeded: value >> 8),
+            UInt8(truncatingIfNeeded: value)
+        ])
+    }
+
+    private func blobPayload(_ data: Data) -> Data {
+        var out = be32Data(UInt32(data.count))
+        out.append(data)
+        return out
+    }
+
+    private func ilocPayload(x: UInt32, y: UInt32) -> Data {
+        var out = be32Data(x)
+        out.append(be32Data(y))
+        out.append(Data(repeating: 0xFF, count: 8))
+        return out
+    }
+
+    private func dsEntry(_ record: (name: String, key: String, type: String, payload: Data)) -> Data {
+        var out = Data()
+        let units = Array(record.name.utf16)
+        out.append(be32Data(UInt32(units.count)))
+        for unit in units {
+            out.append(UInt8(truncatingIfNeeded: unit >> 8))
+            out.append(UInt8(truncatingIfNeeded: unit))
+        }
+        out.append(Data(record.key.utf8))
+        out.append(Data(record.type.utf8))
+        out.append(record.payload)
+        return out
+    }
+
+    /// Crafts a real-format "Bud1" store: header → allocator root (offset table + TOC)
+    /// → "DSDB" superblock → B-tree. `leaves` has 1 leaf (root = leaf) or 2 leaves
+    /// (root = internal node with `pivot` between them). Mirrors Finder's on-disk layout.
+    private func makeDSStoreTree(
+        leaves: [[(name: String, key: String, type: String, payload: Data)]],
+        pivot: (name: String, key: String, type: String, payload: Data)? = nil
+    ) -> Data {
+        let blockSize = 2048
+        let dsdbRel = 32, leaf0Rel = 2048, leaf1Rel = 4096, internalRel = 6144, allocRel = 8192
+        let total = 4 + allocRel + blockSize
+        var buf = [UInt8](repeating: 0, count: total)
+        func place(_ data: Data, atRelative rel: Int) {
+            let abs = rel + 4
+            for (i, byte) in data.enumerated() { buf[abs + i] = byte }
+        }
+        func padded(_ body: Data) -> Data {
+            precondition(body.count <= blockSize, "test block overflow")
+            return body + Data(count: blockSize - body.count)
+        }
+
+        // Leaf blocks.
+        func leafBlock(_ records: [(name: String, key: String, type: String, payload: Data)]) -> Data {
+            var body = be32Data(0) // next = 0 → leaf
+            body.append(be32Data(UInt32(records.count)))
+            for record in records { body.append(dsEntry(record)) }
+            return padded(body)
+        }
+        place(leafBlock(leaves[0]), atRelative: leaf0Rel)
+
+        let twoLevel = leaves.count == 2
+        var recordCount = leaves[0].count
+        if twoLevel {
+            place(leafBlock(leaves[1]), atRelative: leaf1Rel)
+            recordCount += leaves[1].count + 1
+            // Internal node: next = rightmost child (table index 3), one [child index][pivot] slot.
+            var body = be32Data(3)
+            body.append(be32Data(1))
+            body.append(be32Data(2)) // left child = leaf0 (table index 2)
+            body.append(dsEntry(pivot!))
+            place(padded(body), atRelative: internalRel)
+        }
+
+        // DSDB superblock: root, levels, records, nodes, pageSize.
+        var dsdb = be32Data(twoLevel ? 4 : 2)
+        dsdb.append(be32Data(twoLevel ? 1 : 0))
+        dsdb.append(be32Data(UInt32(recordCount)))
+        dsdb.append(be32Data(twoLevel ? 3 : 1))
+        dsdb.append(be32Data(4096))
+        place(dsdb, atRelative: dsdbRel)
+
+        // Allocator root: offset table (padded to 256) + TOC naming DSDB.
+        var alloc = be32Data(5) // block count
+        alloc.append(be32Data(0)) // unknown
+        let offsets: [UInt32] = [
+            UInt32(allocRel | 11), // 0: allocator itself
+            UInt32(dsdbRel | 5),   // 1: DSDB (32 bytes)
+            UInt32(leaf0Rel | 11), // 2: leaf0
+            UInt32(leaf1Rel | 11), // 3: leaf1
+            UInt32(internalRel | 11) // 4: internal root
+        ]
+        for offset in offsets { alloc.append(be32Data(offset)) }
+        alloc.append(Data(count: (256 - offsets.count) * 4))
+        alloc.append(be32Data(1)) // TOC count
+        alloc.append(UInt8(4))
+        alloc.append(Data("DSDB".utf8))
+        alloc.append(be32Data(1)) // DSDB → table index 1
+        place(padded(alloc), atRelative: allocRel)
+
+        // Header: allocator address (size-masked) + explicit size, repeated.
+        var header = be32Data(1)
+        header.append(Data("Bud1".utf8))
+        header.append(be32Data(UInt32(allocRel)))
+        header.append(be32Data(UInt32(blockSize)))
+        header.append(be32Data(UInt32(allocRel)))
+        header.append(Data(count: 16))
+        for (i, byte) in header.enumerated() { buf[i] = byte }
+        return Data(buf)
+    }
+
+    private func makeDSStore(records: [(name: String, key: String, type: String, payload: Data)]) -> Data {
+        makeDSStoreTree(leaves: [records])
+    }
+
+    private func installerLayoutDSStore(backgroundBookmark: Data?) throws -> Data {
+        var icvp: [String: Any] = [
+            "iconSize": 128.0,
+            "textSize": 13.0,
+            "labelOnBottom": true,
+            "backgroundType": 2
+        ]
+        if let backgroundBookmark {
+            icvp["backgroundImageAlias"] = backgroundBookmark
+        }
+        let bwsp: [String: Any] = [
+            "WindowBounds": "{{100, 100}, {600, 400}}",
+            "ShowSidebar": false
+        ]
+        let icvpData = try PropertyListSerialization.data(fromPropertyList: icvp, format: .binary, options: 0)
+        let bwspData = try PropertyListSerialization.data(fromPropertyList: bwsp, format: .binary, options: 0)
+        return makeDSStore(records: [
+            (name: ".", key: "vstl", type: "type", payload: Data("icnv".utf8)),
+            (name: ".", key: "icvp", type: "blob", payload: blobPayload(icvpData)),
+            (name: ".", key: "bwsp", type: "blob", payload: blobPayload(bwspData)),
+            (name: "Filo.app", key: "Iloc", type: "blob", payload: blobPayload(ilocPayload(x: 150, y: 80))),
+            (name: "Applications", key: "Iloc", type: "blob", payload: blobPayload(ilocPayload(x: 450, y: 80)))
+        ])
+    }
+
+    @Test("DSStoreReader parses Bud1 leaf records (type codes and blobs)")
+    func dsStoreParsing() throws {
+        let data = makeDSStore(records: [
+            (name: ".", key: "vstl", type: "type", payload: Data("icnv".utf8)),
+            (name: "App.app", key: "Iloc", type: "blob", payload: blobPayload(ilocPayload(x: 120, y: 60)))
+        ])
+        let records = try DSStoreReader.parse(data: data)
+        #expect(records.count == 2)
+        #expect(records.first?.filename == ".")
+        if case .typeCode(let style)? = records.first?.value {
+            #expect(style == "icnv")
+        } else {
+            Issue.record("Expected vstl typeCode")
+        }
+        #expect(records.last?.filename == "App.app")
+        if case .blob(let blob)? = records.last?.value {
+            #expect(blob.count == 16)
+        } else {
+            Issue.record("Expected Iloc blob")
+        }
+
+        #expect(throws: DSStoreReader.ReadError.self) {
+            _ = try DSStoreReader.parse(data: Data("not a ds store".utf8))
+        }
+    }
+
+    @Test func dsStoreInternalNodeTraversal() throws {
+        // Two leaves joined by an internal node: in-order traversal must emit
+        // left leaf, pivot, right leaf — proving child indices + pivot entries parse.
+        func iloc(_ name: String, x: UInt32) -> (name: String, key: String, type: String, payload: Data) {
+            (name: name, key: "Iloc", type: "blob", payload: blobPayload(ilocPayload(x: x, y: 100)))
+        }
+        let store = makeDSStoreTree(
+            leaves: [[iloc("A.app", x: 10)], [iloc("Z.app", x: 30)]],
+            pivot: iloc("M.app", x: 20)
+        )
+        let records = try DSStoreReader.parse(data: store)
+        #expect(records.map(\.filename) == ["A.app", "M.app", "Z.app"])
+        #expect(records.allSatisfy { $0.key == "Iloc" })
+    }
+
+    @Test("DmgVolumeLayout reads positions, window size, icon size and background; rejects list view")
+    func dmgLayoutReading() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let bgDir = root.appendingPathComponent(".background", isDirectory: true)
+        try FileManager.default.createDirectory(at: bgDir, withIntermediateDirectories: true)
+        let bg = bgDir.appendingPathComponent("bg.png")
+        try Data("png".utf8).write(to: bg)
+        let bookmark = try bg.bookmarkData()
+        try installerLayoutDSStore(backgroundBookmark: bookmark).write(to: root.appendingPathComponent(".DS_Store"))
+
+        guard let layout = DmgVolumeLayout.read(volumeRoot: root) else {
+            Issue.record("Expected an installer layout")
+            return
+        }
+        #expect(layout.iconSize == 128)
+        #expect(layout.textSize == 13)
+        #expect(layout.canvasSize == CGSize(width: 600, height: 400))
+        #expect(layout.iconPositions["Filo.app"] == CGPoint(x: 150, y: 80))
+        #expect(layout.iconPositions["Applications"] == CGPoint(x: 450, y: 80))
+        #expect(layout.backgroundImageURL?.standardizedFileURL.path == bg.standardizedFileURL.path)
+
+        // List-view volumes carry no installer layout.
+        let listDS = makeDSStore(records: [(name: ".", key: "vstl", type: "type", payload: Data("Nlsv".utf8))])
+        try listDS.write(to: root.appendingPathComponent(".DS_Store"))
+        #expect(DmgVolumeLayout.read(volumeRoot: root) == nil)
+    }
+
+    @Test("DMG layout survives hdiutil create/mount; unresolvable alias falls back to .background art")
+    func dmgLayoutOnMountedVolume() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let src = root.appendingPathComponent("dmg_layout_src", isDirectory: true)
+        let bgDir = src.appendingPathComponent(".background", isDirectory: true)
+        try FileManager.default.createDirectory(at: bgDir, withIntermediateDirectories: true)
+        let bg = bgDir.appendingPathComponent("bg.png")
+        try Data("png".utf8).write(to: bg)
+        let app = src.appendingPathComponent("Filo.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        try "app".write(to: app.appendingPathComponent("marker.txt"), atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(
+            atPath: src.appendingPathComponent("Applications").path,
+            withDestinationPath: "/Applications"
+        )
+        let bookmark = try bg.bookmarkData()
+        try installerLayoutDSStore(backgroundBookmark: bookmark).write(to: src.appendingPathComponent(".DS_Store"))
+
+        Self.dmgMountLock.lock()
+        defer { Self.dmgMountLock.unlock() }
+
+        let dmgURL = root.appendingPathComponent("layout.dmg")
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+        p.arguments = ["create", "-volname", "FiloLayoutDMG", "-srcfolder", src.path, "-ov", "-format", "UDZO", dmgURL.path]
+        p.standardOutput = Pipe()
+        p.standardError = Pipe()
+        try p.run()
+        p.waitUntilExit()
+        #expect(p.terminationStatus == 0)
+
+        // Authoring folder disappears → the stored alias cannot resolve directly,
+        // so the reader must fall back to the mounted volume's .background art.
+        try FileManager.default.removeItem(at: src)
+
+        let info = try DmgMounter.shared.mount(dmgURL: dmgURL)
+        defer { try? DmgMounter.shared.detach(dmgURL: dmgURL) }
+        guard let layout = DmgVolumeLayout.read(volumeRoot: info.mountPoint) else {
+            Issue.record("Expected layout on mounted volume")
+            return
+        }
+        #expect(layout.iconSize == 128)
+        #expect(layout.canvasSize == CGSize(width: 600, height: 400))
+        #expect(layout.iconPositions["Filo.app"] == CGPoint(x: 150, y: 80))
+        #expect(layout.iconPositions["Applications"] == CGPoint(x: 450, y: 80))
+        #expect(layout.backgroundImageURL?.lastPathComponent == "bg.png")
+        #expect(layout.backgroundImageURL?.path.hasPrefix(info.mountPoint.path) == true)
+
+        try DmgMounter.shared.detach(dmgURL: dmgURL)
+        #expect(DmgMounter.shared.isMountedByFilo(mountPoint: info.mountPoint) == nil)
+    }
+
+    @Test("DmgVolumeLayout resolves Carbon Alias v2 POSIX path and preserves BarTuck-like bounds")
+    func dmgLayoutCarbonAliasAndBounds() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let bgDir = root.appendingPathComponent(".background", isDirectory: true)
+        try FileManager.default.createDirectory(at: bgDir, withIntermediateDirectories: true)
+        let bg = bgDir.appendingPathComponent("installer.png")
+        try Data("png".utf8).write(to: bg)
+
+        // Build minimal Carbon Alias Record v2 with TLV tag 0x0012 (UTF-8 POSIX path relative to volume root).
+        var alias = Data(count: 150)
+        alias[6] = 0x00
+        alias[7] = 0x02 // version 2
+        let relBytes = Data(".background/installer.png".utf8)
+        alias.append(contentsOf: [0x00, 0x12]) // tag 0x0012
+        alias.append(UInt8((relBytes.count >> 8) & 0xFF))
+        alias.append(UInt8(relBytes.count & 0xFF))
+        alias.append(relBytes)
+        if relBytes.count & 1 == 1 { alias.append(0) } // even padding
+        alias.append(contentsOf: [0xFF, 0xFF, 0x00, 0x00]) // terminator
+
+        let icvp: [String: Any] = [
+            "iconSize": 128.0,
+            "textSize": 12.0,
+            "labelOnBottom": true,
+            "backgroundType": 2,
+            "backgroundImageAlias": alias
+        ]
+        let bwsp: [String: Any] = [
+            "WindowBounds": "{{240, 920}, {560, 360}}",
+            "ShowSidebar": false
+        ]
+        let icvpData = try PropertyListSerialization.data(fromPropertyList: icvp, format: .binary, options: 0)
+        let bwspData = try PropertyListSerialization.data(fromPropertyList: bwsp, format: .binary, options: 0)
+        let dsStore = makeDSStore(records: [
+            (name: ".", key: "vstl", type: "type", payload: Data("icnv".utf8)),
+            (name: ".", key: "icvp", type: "blob", payload: blobPayload(icvpData)),
+            (name: ".", key: "bwsp", type: "blob", payload: blobPayload(bwspData)),
+            (name: "BarTuck.app", key: "Iloc", type: "blob", payload: blobPayload(ilocPayload(x: 170, y: 190))),
+            (name: "Applications", key: "Iloc", type: "blob", payload: blobPayload(ilocPayload(x: 390, y: 190)))
+        ])
+        try dsStore.write(to: root.appendingPathComponent(".DS_Store"))
+
+        guard let layout = DmgVolumeLayout.read(volumeRoot: root) else {
+            Issue.record("Expected DmgVolumeLayout for Carbon Alias v2")
+            return
+        }
+        #expect(layout.backgroundImageURL?.standardizedFileURL.path == bg.standardizedFileURL.path)
+        #expect(layout.canvasSize == CGSize(width: 560, height: 360))
+        #expect(layout.iconPositions["BarTuck.app"] == CGPoint(x: 170, y: 190))
+        #expect(layout.iconPositions["Applications"] == CGPoint(x: 390, y: 190))
+    }
+
+    @Test("FileItem treats directory symlinks as navigable folders and rejects non-app drops into Applications")
+    func directorySymlinkAndApplicationsGuard() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let targetDir = root.appendingPathComponent("TargetFolder", isDirectory: true)
+        try FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)
+        let dirLink = root.appendingPathComponent("Applications")
+        try FileManager.default.createSymbolicLink(atPath: dirLink.path, withDestinationPath: targetDir.path)
+
+        let dirItem = FileItem.fromDiskURL(dirLink)
+        #expect(dirItem.isSymbolicLink == true)
+        #expect(dirItem.isDirectory == true)
+        #expect(dirItem.isNavigableFolder == true)
+        #expect(dirItem.resolvedTargetDirectoryURL?.standardizedFileURL.path == targetDir.standardizedFileURL.path)
+
+        // Symlink to an .app bundle must remain a non-navigable package.
+        let realApp = root.appendingPathComponent("Demo.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: realApp, withIntermediateDirectories: true)
+        let appLink = root.appendingPathComponent("DemoLink.app")
+        try FileManager.default.createSymbolicLink(atPath: appLink.path, withDestinationPath: realApp.path)
+        let appLinkItem = FileItem.fromDiskURL(appLink)
+        #expect(appLinkItem.isNavigableFolder == false)
+
+        // Applications directory detection (including symlinks pointing to /Applications).
+        let systemAppsLink = root.appendingPathComponent("SysAppsLink")
+        try FileManager.default.createSymbolicLink(atPath: systemAppsLink.path, withDestinationPath: "/Applications")
+        #expect(FileOperations.isApplicationsDirectory(URL(fileURLWithPath: "/Applications")))
+        #expect(FileOperations.isApplicationsDirectory(systemAppsLink))
+        #expect(FileOperations.isApplicationsDirectory(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications")))
+        #expect(!FileOperations.isApplicationsDirectory(targetDir))
+
+        // Application bundle vs DMG / archive / plain file / fake .app file.
+        let dmgFile = root.appendingPathComponent("Installer.dmg")
+        let zipFile = root.appendingPathComponent("Archive.zip")
+        let txtFile = root.appendingPathComponent("Readme.txt")
+        let fakeAppFile = root.appendingPathComponent("Fake.app")
+        try Data("dmg".utf8).write(to: dmgFile)
+        try Data("zip".utf8).write(to: zipFile)
+        try Data("txt".utf8).write(to: txtFile)
+        try Data("not-a-bundle".utf8).write(to: fakeAppFile)
+
+        #expect(FileOperations.isApplicationBundle(realApp))
+        #expect(FileOperations.isApplicationBundle(appLink))
+        #expect(!FileOperations.isApplicationBundle(dmgFile))
+        #expect(!FileOperations.isApplicationBundle(zipFile))
+        #expect(!FileOperations.isApplicationBundle(txtFile))
+        #expect(!FileOperations.isApplicationBundle(targetDir))
+        #expect(!FileOperations.isApplicationBundle(fakeAppFile))
+
+        let nonApps = FileOperations.nonApplicationItems(in: [realApp, dmgFile, zipFile, txtFile, targetDir, fakeAppFile])
+        #expect(nonApps.map(\.lastPathComponent) == ["Installer.dmg", "Archive.zip", "Readme.txt", "TargetFolder", "Fake.app"])
+    }
+
+    @Test("DmgMounter detachAllForTermination finishes promptly on empty and mounted DMGs")
+    func dmgMounterTerminationDetach() throws {
+        let mounter = DmgMounter()
+
+        // Empty mounter completes synchronously/immediately.
+        let emptySem = DispatchSemaphore(value: 0)
+        mounter.detachAllForTermination(timeoutPerVolume: 1.5) {
+            emptySem.signal()
+        }
+        #expect(emptySem.wait(timeout: .now() + 1.0) == .success)
+
+        // Mounted DMG detaches off-thread within the bounded termination window.
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let src = root.appendingPathComponent("term_src", isDirectory: true)
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        try "ok".write(to: src.appendingPathComponent("hello.txt"), atomically: true, encoding: .utf8)
+
+        Self.dmgMountLock.lock()
+        defer { Self.dmgMountLock.unlock() }
+
+        let dmgURL = root.appendingPathComponent("term.dmg")
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+        p.arguments = ["create", "-volname", "FiloTermDMG", "-srcfolder", src.path, "-ov", "-format", "UDZO", dmgURL.path]
+        p.standardOutput = Pipe()
+        p.standardError = Pipe()
+        try p.run()
+        p.waitUntilExit()
+        #expect(p.terminationStatus == 0)
+
+        let info = try mounter.mount(dmgURL: dmgURL)
+        #expect(FileManager.default.fileExists(atPath: info.mountPoint.path))
+        #expect(mounter.activeMounts().count == 1)
+
+        let start = Date()
+        let sem = DispatchSemaphore(value: 0)
+        mounter.detachAllForTermination(timeoutPerVolume: 1.5) {
+            sem.signal()
+        }
+        #expect(sem.wait(timeout: .now() + 5.0) == .success)
+        #expect(Date().timeIntervalSince(start) < 4.5)
+        #expect(mounter.activeMounts().isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: info.mountPoint.path))
+    }
+
+    @Test("AppSettings persists theme and appearance mode and resets them cleanly")
+    @MainActor
+    func appSettingsThemeAndAppearancePersistence() {
+        let suiteName = "app.filo.tests.theme.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let first = AppSettings(defaults: defaults)
+        #expect(first.theme == .duoGit)
+        #expect(first.appearanceMode == .system)
+
+        first.theme = .liquidGlass
+        first.appearanceMode = .dark
+
+        let reloaded = AppSettings(defaults: defaults)
+        #expect(reloaded.theme == .liquidGlass)
+        #expect(reloaded.appearanceMode == .dark)
+
+        reloaded.resetPreferences()
+        #expect(reloaded.theme == .duoGit)
+        #expect(reloaded.appearanceMode == .system)
+    }
+
+    @Test("AppSettings inserts external folders into exact favorite slot and preserves missing tail")
+    @MainActor
+    func appSettingsInsertFavoritesAtExactSlot() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let dirA = root.appendingPathComponent("Alpha", isDirectory: true)
+        let dirB = root.appendingPathComponent("Beta", isDirectory: true)
+        let dirC = root.appendingPathComponent("Gamma", isDirectory: true)
+        let file = root.appendingPathComponent("note.txt")
+        for dir in [dirA, dirB, dirC] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        try "hi".write(to: file, atomically: true, encoding: .utf8)
+
+        let suiteName = "app.filo.tests.favinsert.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settings = AppSettings(defaults: defaults)
+        let missingTail = "/Volumes/OfflineDrive/Archive"
+        settings.favoritePaths = [dirA.standardizedFileURL.path, dirB.standardizedFileURL.path, missingTail]
+
+        // Insert new folder Gamma between Alpha and Beta (visible index 1); ignore non-folder file
+        let res1 = settings.insertFavorites(
+            urls: [dirC, file],
+            atVisibleIndex: 1,
+            visiblePaths: [dirA.standardizedFileURL.path, dirB.standardizedFileURL.path]
+        )
+        #expect(res1.addedNames == ["Gamma"])
+        #expect(res1.movedNames.isEmpty)
+        #expect(settings.favoritePaths == [
+            dirA.standardizedFileURL.path,
+            dirC.standardizedFileURL.path,
+            dirB.standardizedFileURL.path,
+            missingTail
+        ])
+
+        // Re-inserting existing Alpha at bottom of visible list moves it cleanly while preserving missingTail
+        let res2 = settings.insertFavorites(
+            urls: [dirA],
+            atVisibleIndex: 3,
+            visiblePaths: [dirA.standardizedFileURL.path, dirC.standardizedFileURL.path, dirB.standardizedFileURL.path]
+        )
+        #expect(res2.addedNames.isEmpty)
+        #expect(res2.movedNames == ["Alpha"])
+        #expect(settings.favoritePaths == [
+            dirC.standardizedFileURL.path,
+            dirB.standardizedFileURL.path,
+            dirA.standardizedFileURL.path,
+            missingTail
+        ])
     }
 }

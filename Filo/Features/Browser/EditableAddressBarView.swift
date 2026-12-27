@@ -5,6 +5,7 @@ import SwiftUI
 struct EditableAddressBarView: View {
     let currentLocation: BrowserLocation
     var popoverAbove: Bool = true
+    var theme: AppTheme = .duoGit
     let onNavigate: (BrowserLocation, String?) -> Void
     let onDismiss: () -> Void
 
@@ -27,8 +28,8 @@ struct EditableAddressBarView: View {
             // Address input capsule
             HStack(spacing: 8) {
                 Image(systemName: "folder.fill")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+                    .font(FiloFont.caption)
+                    .foregroundStyle(FiloTheme.textSecondary)
 
                 AddressBarNSTextField(
                     text: $inputText,
@@ -50,7 +51,7 @@ struct EditableAddressBarView: View {
                             .font(.system(size: 10.5, weight: didCopy ? .semibold : .regular))
                         if didCopy {
                             Text("已复制")
-                                .font(.system(size: 10.5, weight: .medium))
+                                .font(FiloFont.label)
                         }
                     }
                     .foregroundStyle(didCopy ? .green : (isHoveringCopy ? .primary : .secondary))
@@ -60,7 +61,7 @@ struct EditableAddressBarView: View {
                         Capsule().fill(
                             didCopy
                                 ? Color.green.opacity(0.14)
-                                : (isHoveringCopy ? Color.primary.opacity(0.08) : Color.clear)
+                                : (isHoveringCopy ? FiloTheme.surfaceHover : Color.clear)
                         )
                     )
                     .contentShape(Capsule())
@@ -71,10 +72,10 @@ struct EditableAddressBarView: View {
 
                 Button(action: submitCurrentPath) {
                     Image(systemName: "arrow.right.circle.fill")
-                        .font(.system(size: 14))
-                        .foregroundStyle(isHoveringGo ? Color.accentColor : Color.accentColor.opacity(0.85))
+                        .font(FiloFont.title)
+                        .foregroundStyle(isHoveringGo ? FiloTheme.accent : FiloTheme.accent.opacity(0.85))
                         .frame(width: 22, height: 22)
-                        .background(Circle().fill(isHoveringGo ? Color.accentColor.opacity(0.12) : Color.clear))
+                        .background(Circle().fill(isHoveringGo ? FiloTheme.accent.opacity(0.12) : Color.clear))
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
@@ -83,19 +84,19 @@ struct EditableAddressBarView: View {
 
                 Button(action: onDismiss) {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 13))
+                        .font(FiloFont.title)
                         .foregroundStyle(isHoveringClose ? .primary : .secondary)
                         .frame(width: 22, height: 22)
-                        .background(Circle().fill(isHoveringClose ? Color.primary.opacity(0.08) : Color.clear))
+                        .background(Circle().fill(isHoveringClose ? FiloTheme.surfaceHover : Color.clear))
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .onHover { isHoveringClose = $0 }
                 .help("退出编辑 (Esc)")
             }
-            .padding(.horizontal, 12)
-            .frame(height: DesignTokens.pathBarHeight)
-            .filoGlassCapsule(interactive: true)
+            .padding(.horizontal, theme == .liquidGlass ? 12 : 10)
+            .frame(height: theme == .liquidGlass ? DesignTokens.liquidGlassPathBarHeight : (DesignTokens.pathBarHeight - 8))
+            .modifier(EditableAddressInputSurfaceModifier(theme: theme))
 
             if !popoverAbove {
                 feedbackOrSuggestionsView
@@ -139,17 +140,18 @@ struct EditableAddressBarView: View {
         if let errorHint {
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.orange)
+                    .font(FiloFont.caption)
+                    .foregroundStyle(FiloTheme.statusFailed)
                 Text(errorHint)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                    .font(FiloFont.caption)
+                    .foregroundStyle(FiloTheme.textSecondary)
                     .lineLimit(1)
                 Spacer()
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
-            .filoGlassRounded(cornerRadius: 10)
+            .filoPanel(cornerRadius: 10)
+            .shadow(color: Color.black.opacity(0.08), radius: 10, y: 4)
         } else if !suggestions.isEmpty {
             VStack(spacing: 1) {
                 ForEach(Array(suggestions.prefix(7).enumerated()), id: \.offset) { idx, path in
@@ -169,7 +171,7 @@ struct EditableAddressBarView: View {
                             Spacer()
                             Text(path)
                                 .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(isHighlighted ? Color.white.opacity(0.8) : Color(nsColor: .tertiaryLabelColor))
+                                .foregroundStyle(isHighlighted ? Color.white.opacity(0.8) : FiloTheme.textTertiary)
                                 .lineLimit(1)
                                 .truncationMode(.head)
                         }
@@ -177,7 +179,7 @@ struct EditableAddressBarView: View {
                         .padding(.vertical, 5)
                         .background(
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(isHighlighted ? Color.accentColor : Color.clear)
+                                .fill(isHighlighted ? FiloTheme.accent : Color.clear)
                         )
                         .contentShape(Rectangle())
                     }
@@ -185,7 +187,8 @@ struct EditableAddressBarView: View {
                 }
             }
             .padding(5)
-            .filoGlassRounded(cornerRadius: 12)
+            .filoPanel(cornerRadius: 12)
+            .shadow(color: Color.black.opacity(0.10), radius: 14, y: 4)
         }
     }
 
@@ -481,6 +484,26 @@ private struct OutsideClickDismissMonitor: NSViewRepresentable {
 
         deinit {
             detach()
+        }
+    }
+}
+
+private struct EditableAddressInputSurfaceModifier: ViewModifier {
+    let theme: AppTheme
+
+    func body(content: Content) -> some View {
+        if theme == .liquidGlass {
+            content.filoGlassCapsule(interactive: true)
+        } else {
+            content
+                .background(
+                    RoundedRectangle(cornerRadius: FiloTheme.radiusChip, style: .continuous)
+                        .fill(FiloTheme.surfaceSubtle)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: FiloTheme.radiusChip, style: .continuous)
+                        .strokeBorder(FiloTheme.accentBorder, lineWidth: 1)
+                )
         }
     }
 }

@@ -30,16 +30,14 @@ struct FileInfoPanel: View {
                             }
                         })
                         .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(FiloFont.title)
                     } else {
                         Text(item.displayName)
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(FiloFont.title)
                             .lineLimit(2)
                     }
 
-                    Text(sizeSubtitle)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                    FiloMetric(value: sizeValue, label: sizeLabel, compact: true)
                 }
 
                 Spacer()
@@ -80,7 +78,7 @@ struct FileInfoPanel: View {
                                         .frame(width: 18, height: 18)
                                         .overlay(
                                             Circle()
-                                                .strokeBorder(active ? Color.primary.opacity(0.65) : Color.primary.opacity(0.18), lineWidth: active ? 2 : 0.6)
+                                                .strokeBorder(active ? FiloTheme.textSecondary : FiloTheme.hairlineStrong, lineWidth: active ? 2 : 0.6)
                                         )
                                         .overlay {
                                             if active {
@@ -102,8 +100,8 @@ struct FileInfoPanel: View {
                         infoRow("POSIX 权限", permissions, monospaced: true)
                         HStack(alignment: .top) {
                             Text("完整路径")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
+                                .font(FiloFont.body)
+                                .foregroundStyle(FiloTheme.textSecondary)
                                 .frame(width: 78, alignment: .trailing)
                             Text(item.fullPath)
                                 .font(.system(size: 11, design: .monospaced))
@@ -121,12 +119,12 @@ struct FileInfoPanel: View {
                     Button("在访达中显示") {
                         FileOperations.revealInFinder([url])
                     }
-                    .filoGlassButton()
+                    .filoButton()
                 }
                 Button("拷贝路径") {
                     FileClipboard.shared.copyText(item.fullPath)
                 }
-                .filoGlassButton()
+                .filoButton()
                 Spacer()
                 Button("完成") {
                     let trimmed = editedName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -136,35 +134,48 @@ struct FileInfoPanel: View {
                     onClose()
                 }
                 .keyboardShortcut(.defaultAction)
-                .filoGlassButton(prominent: true)
+                .filoButton(prominent: true)
             }
             .padding(14)
         }
         .frame(width: 390, height: 470)
+        .tint(FiloTheme.accent)
+        .background(FiloTheme.canvas)
         .onAppear {
             editedName = item.name
             loadExtraDetails()
         }
     }
 
-    private var sizeSubtitle: String {
+    private var sizeValue: String {
         if let archiveSummary {
-            return "\(archiveSummary.fileCount) 个文件 · \(FileFormatting.formatUnsignedSize(archiveSummary.totalCompressedSize))"
+            return FileFormatting.formatUnsignedSize(archiveSummary.totalCompressedSize)
         }
         if item.isNavigableFolder, let childCount {
-            return "\(childCount) 项 · 文件夹"
+            return "\(childCount)"
         }
         return FileFormatting.formatSize(item.fileSize)
+    }
+
+    private var sizeLabel: String {
+        if let archiveSummary {
+            return "\(archiveSummary.fileCount) 个文件 · 归档"
+        }
+        if item.isNavigableFolder, childCount != nil {
+            return "项 · 文件夹"
+        }
+        return item.kindDescription
     }
 
     private func infoRow(_ label: String, _ value: String, monospaced: Bool = false) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Text(label)
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
+                .font(FiloFont.body)
+                .foregroundStyle(FiloTheme.textSecondary)
                 .frame(width: 78, alignment: .trailing)
             Text(value)
-                .font(monospaced ? .system(size: 11.5, design: .monospaced) : .system(size: 12))
+                .font(monospaced ? .system(size: 11.5, design: .monospaced) : FiloFont.body)
+                .foregroundStyle(FiloTheme.textPrimary)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }

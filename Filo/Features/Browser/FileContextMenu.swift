@@ -313,7 +313,12 @@ final class FileContextMenuBuilder: NSObject {
     @objc private func handleCopyTo() { actions.copyToDestination(items) }
     @objc private func handleAddToTransit() { actions.addToTransit(items) }
     @objc private func handleRename() {
-        if let single = items.first { actions.beginRename(single) }
+        guard let single = items.first else { return }
+        let beginRename = actions.beginRename
+        // Let NSMenu finish closing its tracking session before focusing the inline text field.
+        DispatchQueue.main.async {
+            beginRename(single)
+        }
     }
     @objc private func handleBatchRename() { actions.openBatchRename(items) }
     @objc private func handleCompressArchive() { actions.openCompressArchive(items) }
