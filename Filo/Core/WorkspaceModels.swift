@@ -187,6 +187,7 @@ public enum ContextMenuActionID: String, CaseIterable, Identifiable, Codable, Se
     case parsePayload
     case customFolderIcon
     case compareFolders
+    case analyzeDiskUsage
     case addToTransit
     case duplicate
     case copy
@@ -211,6 +212,7 @@ public enum ContextMenuActionID: String, CaseIterable, Identifiable, Codable, Se
         case .parsePayload: return "解析 Payload…"
         case .customFolderIcon: return "自定义文件夹图标…"
         case .compareFolders: return "文件夹对比同步…"
+        case .analyzeDiskUsage: return "分析磁盘占用…"
         case .addToTransit: return "发送到暂存区"
         case .duplicate: return "复制副本"
         case .copy: return "拷贝"

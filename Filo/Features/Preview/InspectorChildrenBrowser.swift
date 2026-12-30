@@ -43,6 +43,8 @@ struct InspectorChildrenBrowser: View {
 
     @State private var selectedItems: [FileItem] = []
     @State private var rootCount: Int = 0
+    @State private var rootLoadError: String?
+    @State private var isLoadingRoot: Bool = false
     @State private var reloadTrigger: Int = 0
     @State private var collapseAllTrigger: Int = 0
     @State private var pendingRenameID: String?
@@ -105,21 +107,61 @@ struct InspectorChildrenBrowser: View {
                 .fill(FiloTheme.hairline)
                 .frame(height: 1)
 
-            // Native AppKit recursive NSOutlineView tree
-            InspectorOutlineRepresentable(
-                rootLocation: rootLocation,
-                reloadTrigger: reloadTrigger,
-                collapseAllTrigger: collapseAllTrigger,
-                pendingRenameID: $pendingRenameID,
-                selectedItems: $selectedItems,
-                rootCount: $rootCount,
-                targetPasteLocation: $targetPasteLocation,
-                globalActions: globalActions,
-                onRefreshMainBrowser: onRefreshMainBrowser,
-                onOpenLocationInMain: onOpenLocationInMain,
-                onError: { msg in inlineError = msg },
-                onRequestReload: { reloadTrigger += 1 }
-            )
+            // Native AppKit recursive NSOutlineView tree with explicit empty/error overlay
+            ZStack {
+                InspectorOutlineRepresentable(
+                    rootLocation: rootLocation,
+                    reloadTrigger: reloadTrigger,
+                    collapseAllTrigger: collapseAllTrigger,
+                    pendingRenameID: $pendingRenameID,
+                    selectedItems: $selectedItems,
+                    rootCount: $rootCount,
+                    rootLoadError: $rootLoadError,
+                    isLoadingRoot: $isLoadingRoot,
+                    targetPasteLocation: $targetPasteLocation,
+                    globalActions: globalActions,
+                    onRefreshMainBrowser: onRefreshMainBrowser,
+                    onOpenLocationInMain: onOpenLocationInMain,
+                    onError: { msg in inlineError = msg },
+                    onRequestReload: { reloadTrigger += 1 }
+                )
+
+                if isLoadingRoot && rootCount == 0 {
+                    ProgressView("正在读取目录…")
+                        .controlSize(.small)
+                } else if let loadError = rootLoadError {
+                    VStack(spacing: 8) {
+                        Image(systemName: rootLocation.isArchive ? "externaldrive.badge.exclamationmark" : "exclamationmark.triangle")
+                            .font(.system(size: 26, weight: .light))
+                            .foregroundStyle(FiloTheme.textTertiary)
+                        Text(rootLocation.isArchive ? "无法展开此归档 / 镜像" : "无法读取此文件夹")
+                            .font(FiloFont.label)
+                            .foregroundStyle(FiloTheme.textPrimary)
+                        Text(friendlyTreeError(loadError))
+                            .font(FiloFont.caption)
+                            .foregroundStyle(FiloTheme.textSecondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 16)
+                        Button("重试") {
+                            reloadTrigger += 1
+                        }
+                        .controlSize(.small)
+                        .filoButton()
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(FiloTheme.surface)
+                } else if rootCount == 0 {
+                    VStack(spacing: 6) {
+                        Image(systemName: rootLocation.isArchive ? "doc.zipper" : "folder")
+                            .font(.system(size: 24, weight: .light))
+                            .foregroundStyle(FiloTheme.textTertiary)
+                        Text(rootLocation.isArchive ? "此归档暂无可显示内容" : "此文件夹为空")
+                            .font(FiloFont.caption)
+                            .foregroundStyle(FiloTheme.textSecondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             Divider().opacity(0.45)
@@ -193,6 +235,14 @@ struct InspectorChildrenBrowser: View {
         }
     }
 
+    private func friendlyTreeError(_ raw: String) -> String {
+        let lower = raw.lowercased()
+        if lower.contains("cannot open the file as archive") || lower.contains("is not archive") {
+            return "该文件不是受支持的归档或文件系统镜像格式（如虚拟机交换文件、原始裸镜像或文件已损坏）。"
+        }
+        return raw
+    }
+
     private func trashItems(_ items: [FileItem]) {
         let urls = items.compactMap(\.url)
         guard !urls.isEmpty else { return }
@@ -217,6 +267,8 @@ private struct InspectorOutlineRepresentable: NSViewRepresentable {
     @Binding var pendingRenameID: String?
     @Binding var selectedItems: [FileItem]
     @Binding var rootCount: Int
+    @Binding var rootLoadError: String?
+    @Binding var isLoadingRoot: Bool
     @Binding var targetPasteLocation: BrowserLocation?
     let globalActions: BrowserActions
     let onRefreshMainBrowser: () -> Void
@@ -349,30 +401,43 @@ private struct InspectorOutlineRepresentable: NSViewRepresentable {
                 expandedIDs.removeAll()
                 parent.selectedItems = []
             }
+            parent.rootLoadError = nil
+            parent.isLoadingRoot = true
             let keepExpanded = expandedIDs
 
             Task {
-                let items = await Self.fetchChildren(of: location)
+                let result = await Self.fetchChildren(of: location)
                 guard self.loadedRootLocation == location else { return }
+                self.parent.isLoadingRoot = false
 
-                self.nodesByID.removeAll()
-                let nodes = items.map { item -> FileTreeNode in
-                    let node = FileTreeNode(item: item, parent: nil)
-                    self.nodesByID[item.id] = node
-                    return node
-                }
-                self.rootNodes = nodes
-                self.parent.rootCount = nodes.count
-                self.outlineView?.reloadData()
+                switch result {
+                case .success(let items):
+                    self.parent.rootLoadError = nil
+                    self.nodesByID.removeAll()
+                    let nodes = items.map { item -> FileTreeNode in
+                        let node = FileTreeNode(item: item, parent: nil)
+                        self.nodesByID[item.id] = node
+                        return node
+                    }
+                    self.rootNodes = nodes
+                    self.parent.rootCount = nodes.count
+                    self.outlineView?.reloadData()
 
-                // Re-expand previously open branches automatically.
-                for node in nodes where keepExpanded.contains(node.item.id) {
-                    self.loadChildrenAndExpand(node: node, restoreSet: keepExpanded)
-                }
-                if resetExpanded {
-                    self.isSyncingSelection = true
-                    self.outlineView?.deselectAll(nil)
-                    self.isSyncingSelection = false
+                    // Re-expand previously open branches automatically.
+                    for node in nodes where keepExpanded.contains(node.item.id) {
+                        self.loadChildrenAndExpand(node: node, restoreSet: keepExpanded)
+                    }
+                    if resetExpanded {
+                        self.isSyncingSelection = true
+                        self.outlineView?.deselectAll(nil)
+                        self.isSyncingSelection = false
+                    }
+                case .failure(let error):
+                    self.nodesByID.removeAll()
+                    self.rootNodes = []
+                    self.parent.rootCount = 0
+                    self.parent.rootLoadError = error.localizedDescription
+                    self.outlineView?.reloadData()
                 }
             }
         }
@@ -382,7 +447,7 @@ private struct InspectorOutlineRepresentable: NSViewRepresentable {
             node.isLoading = true
 
             Task {
-                let items = await Self.fetchChildren(of: loc)
+                let items = (try? await Self.fetchChildren(of: loc).get()) ?? []
                 node.isLoading = false
                 let childNodes = items.map { item -> FileTreeNode in
                     let child = FileTreeNode(item: item, parent: node)
@@ -418,22 +483,26 @@ private struct InspectorOutlineRepresentable: NSViewRepresentable {
             }
         }
 
-        private static func fetchChildren(of location: BrowserLocation) async -> [FileItem] {
+        private static func fetchChildren(of location: BrowserLocation) async -> Result<[FileItem], Error> {
             await Task.detached(priority: .userInitiated) {
-                let raw: [FileItem]
-                switch location {
-                case .directory(let url):
-                    raw = (try? FileOperations.listDirectory(url: url, showHidden: false)) ?? []
-                case .archive(let archiveURL, let innerPath):
-                    raw = (try? ArchiveBackendManager.shared.listDirectory(
-                        archiveURL: archiveURL,
-                        innerPath: innerPath,
-                        showHidden: false
-                    )) ?? []
-                case .tag:
-                    raw = []
+                do {
+                    let raw: [FileItem]
+                    switch location {
+                    case .directory(let url):
+                        raw = try FileOperations.listDirectory(url: url, showHidden: false)
+                    case .archive(let archiveURL, let innerPath):
+                        raw = try ArchiveBackendManager.shared.listDirectory(
+                            archiveURL: archiveURL,
+                            innerPath: innerPath,
+                            showHidden: false
+                        )
+                    case .tag:
+                        raw = []
+                    }
+                    return .success(FileItem.sort(raw, by: .name, order: .ascending, foldersFirst: true))
+                } catch {
+                    return .failure(error)
                 }
-                return FileItem.sort(raw, by: .name, order: .ascending, foldersFirst: true)
             }.value
         }
 

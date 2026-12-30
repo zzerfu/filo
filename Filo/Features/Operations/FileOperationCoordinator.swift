@@ -641,6 +641,10 @@ final class FileOperationCoordinator: ObservableObject {
                 }
                 if cap.canBrowse {
                     if cap.isDiskImage {
+                        if ArchiveFormatRegistry.shared.detectMagicFormat(at: url) == nil {
+                            showToast("「\(url.lastPathComponent)」不是可直接展开的文件系统镜像（例如虚拟机交换文件或原始镜像）")
+                            return
+                        }
                         tab.navigate(to: .archive(archiveURL: url, innerPath: ""))
                         return
                     }

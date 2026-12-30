@@ -197,6 +197,58 @@ struct SeamlessPaneResizeHandle: View {
     }
 }
 
+/// Tracks Filo's main browser NSWindows (excluding Settings and floating NSPanels)
+/// so overlays like Lightning Search can follow the actual active Filo window.
+@MainActor
+enum FiloMainWindowRegistry {
+    private static let windows = NSHashTable<NSWindow>.weakObjects()
+    private static weak var lastActive: NSWindow?
+
+    static func register(_ window: NSWindow) {
+        windows.add(window)
+        lastActive = window
+    }
+
+    static func markActive(_ window: NSWindow) {
+        windows.add(window)
+        lastActive = window
+    }
+
+    static func activeWindow(containing anchor: NSPoint? = nil) -> NSWindow? {
+        guard !NSApp.isHidden else { return nil }
+        let registered = Set(windows.allObjects.map(ObjectIdentifier.init))
+        let isEligible: (NSWindow) -> Bool = { win in
+            registered.contains(ObjectIdentifier(win))
+                && win.isVisible
+                && !win.isMiniaturized
+                && win.isOnActiveSpace
+        }
+
+        if let anchor {
+            if let key = NSApp.keyWindow, isEligible(key), key.frame.contains(anchor) {
+                return key
+            }
+            if let hit = NSApp.orderedWindows.first(where: { isEligible($0) && $0.frame.contains(anchor) }) {
+                return hit
+            }
+        }
+
+        if let key = NSApp.keyWindow, isEligible(key) {
+            return key
+        }
+        if let main = NSApp.mainWindow, isEligible(main) {
+            return main
+        }
+        if let frontmost = NSApp.orderedWindows.first(where: isEligible) {
+            return frontmost
+        }
+        if let last = lastActive, isEligible(last) {
+            return last
+        }
+        return nil
+    }
+}
+
 /// Configures macOS window chrome live for either DuoGit borderless canvas or Liquid Glass
 /// unified toolbar, and persists window size/position cleanly across launches.
 struct WindowFrameObserver: NSViewRepresentable {
@@ -248,6 +300,7 @@ struct WindowFrameObserver: NSViewRepresentable {
             let isNewWindow = (self.window !== window)
             if isNewWindow {
                 self.window = window
+                FiloMainWindowRegistry.register(window)
                 window.minSize = NSSize(width: 820, height: 500)
                 window.isMovableByWindowBackground = false
 
@@ -281,12 +334,16 @@ struct WindowFrameObserver: NSViewRepresentable {
                     NSWindow.didEndLiveResizeNotification,
                     NSWindow.didExitFullScreenNotification,
                     NSWindow.didBecomeKeyNotification,
+                    NSWindow.didBecomeMainNotification,
                     NSWindow.didResignKeyNotification
                 ]
                 for name in layoutNotifications {
                     let token = center.addObserver(forName: name, object: window, queue: .main) { [weak self, weak window] _ in
                         guard let self, let window else { return }
                         MainActor.assumeIsolated {
+                            if name == NSWindow.didBecomeKeyNotification || name == NSWindow.didBecomeMainNotification {
+                                FiloMainWindowRegistry.markActive(window)
+                            }
                             _ = self.positionTrafficLightsIfNeeded(on: window)
                         }
                     }

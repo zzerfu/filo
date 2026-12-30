@@ -73,19 +73,51 @@ final class LightningSearchPanelController: NSObject, NSWindowDelegate {
         }
 
         guard let panel else { return }
-        let targetScreen = anchor.flatMap { pt in
-            NSScreen.screens.first(where: { $0.frame.contains(pt) })
-        } ?? NSApp.keyWindow?.screen ?? NSScreen.main
-        if let screen = targetScreen {
-            let frame = screen.visibleFrame
-            let x = frame.midX - panel.frame.width / 2
-            let y = frame.maxY - panel.frame.height - 110
-            panel.setFrameOrigin(NSPoint(x: x, y: y))
-        }
+        let targetOrigin = computePanelOrigin(panelSize: panel.frame.size, anchor: anchor)
+        panel.setFrameOrigin(targetOrigin)
         let originUnit = computeOriginUnitPoint(anchor: anchor, panelFrame: panel.frame)
         panel.makeKeyAndOrderFront(nil)
         bubbleState.expand(from: originUnit)
         NotificationCenter.default.post(name: .filoLightningSearchFocus, object: nil)
+    }
+
+    /// Positions the Lightning Search panel relative to Filo's actual browser window frame (clamped within
+    /// the host screen's visible bounds), falling back to the cursor's screen only when no Filo window is visible.
+    private func computePanelOrigin(panelSize: NSSize, anchor: NSPoint?) -> NSPoint {
+        if let filoWindow = FiloMainWindowRegistry.activeWindow(containing: anchor) {
+            let winFrame = filoWindow.frame
+            let hostScreen = filoWindow.screen
+                ?? NSScreen.screens.first(where: { $0.frame.intersects(winFrame) })
+                ?? NSScreen.main
+            let visible = hostScreen?.visibleFrame ?? winFrame
+
+            // Center horizontally on Filo's window and sit slightly above vertical center (Spotlight feel).
+            let rawX = winFrame.midX - panelSize.width / 2
+            let upwardBias = min(44, max(0, (winFrame.height - panelSize.height) * 0.14))
+            let rawY = winFrame.midY - panelSize.height / 2 + upwardBias
+
+            let minX = visible.minX + 16
+            let maxX = max(minX, visible.maxX - panelSize.width - 16)
+            let minY = visible.minY + 16
+            let maxY = max(minY, visible.maxY - panelSize.height - 16)
+
+            return NSPoint(
+                x: min(max(minX, rawX), maxX).rounded(),
+                y: min(max(minY, rawY), maxY).rounded()
+            )
+        }
+
+        let mouse = NSEvent.mouseLocation
+        let fallbackScreen = anchor.flatMap { pt in
+            NSScreen.screens.first(where: { $0.frame.contains(pt) })
+        } ?? NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main
+
+        guard let visible = fallbackScreen?.visibleFrame else {
+            return NSPoint(x: 200, y: 200)
+        }
+        let x = visible.midX - panelSize.width / 2
+        let y = min(max(visible.minY + 16, visible.maxY - panelSize.height - 110), visible.maxY - panelSize.height - 16)
+        return NSPoint(x: x.rounded(), y: y.rounded())
     }
 
     private func computeOriginUnitPoint(anchor: NSPoint?, panelFrame: NSRect) -> UnitPoint {
@@ -387,12 +419,23 @@ private struct LightningSearchView: View {
 
     @ViewBuilder
     private func quickPreviewVisual(for entry: IndexedFileEntry) -> some View {
-        if entry.category == .image, let img = NSImage(contentsOf: entry.url) {
+        if entry.category == .image,
+           PreviewSafetyPolicy.canDecodeAsImage(
+               url: entry.url,
+               fileName: entry.name,
+               fileSize: entry.fileSize,
+               contentType: nil,
+               maxBytes: PreviewSafetyPolicy.maxInlineSearchImageBytes
+           ),
+           let img = NSImage(contentsOf: entry.url) {
             Image(nsImage: img)
                 .resizable()
                 .scaledToFit()
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        } else if entry.category == .pdf, let doc = PDFDocument(url: entry.url), let page = doc.page(at: 0) {
+        } else if entry.category == .pdf,
+                  PreviewSafetyPolicy.canLoadPDF(fileSize: entry.fileSize, url: entry.url, maxBytes: 20 * 1024 * 1024),
+                  let doc = PDFDocument(url: entry.url),
+                  let page = doc.page(at: 0) {
             let thumb = page.thumbnail(of: CGSize(width: 240, height: 240), for: .cropBox)
             Image(nsImage: thumb)
                 .resizable()

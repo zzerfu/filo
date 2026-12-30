@@ -1,0 +1,4 @@
+module CFiloDiskRust {
+    header "filo_disk_rs.h"
+    export *
+}

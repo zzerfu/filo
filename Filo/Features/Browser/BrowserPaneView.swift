@@ -364,6 +364,9 @@ struct BrowserPaneView: View {
                 tabID: tab.id,
                 itemsRevision: revision,
                 items: displayed,
+                folderSizes: tab.folderSizes,
+                folderSizeRevision: tab.folderSizeRevision,
+                calculateFolderSizes: settings.calculateFolderSizes,
                 selection: $tab.selectedItemIDs,
                 pendingRenameID: $tab.pendingRenameID,
                 currentLocation: tab.location,
@@ -695,28 +698,80 @@ struct BrowserPaneView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private func isPermissionErrorMessage(_ message: String) -> Bool {
+        let lower = message.lowercased()
+        return lower.contains("operation not permitted")
+            || lower.contains("permission denied")
+            || lower.contains("not authorized")
+            || lower.contains("code=257")
+            || message.contains("无权限")
+            || message.contains("没有权限")
+            || message.contains("不允许")
+    }
+
     private func errorStateView(message: String) -> some View {
-        VStack(spacing: 12) {
-            Image(systemName: "lock.folder")
+        let isArchiveFailure = tab.location.isArchive && !isPermissionErrorMessage(message)
+        let isPermissionFailure = isPermissionErrorMessage(message)
+            || (!tab.location.isArchive && !SecurityScopeManager.shared.hasFullDiskAccess)
+        let isUnsupportedArchive = isArchiveFailure
+            && (message.localizedCaseInsensitiveContains("Cannot open the file as archive")
+                || message.localizedCaseInsensitiveContains("Is not archive"))
+
+        let iconName: String = isArchiveFailure
+            ? "externaldrive.badge.exclamationmark"
+            : (isPermissionFailure ? "lock.folder" : "exclamationmark.triangle")
+        let titleText: String = isArchiveFailure ? "无法展开此归档 / 镜像" : "无法读取此位置"
+        let displayMessage: String = isUnsupportedArchive
+            ? "该文件不是受支持的归档或文件系统镜像格式（例如虚拟机交换文件、原始裸镜像或文件已损坏），无法直接浏览内部内容。"
+            : message
+
+        return VStack(spacing: 12) {
+            Image(systemName: iconName)
                 .font(.system(size: 34, weight: .light))
                 .foregroundStyle(FiloTheme.textTertiary)
-            Text("无法读取此位置")
+            Text(titleText)
                 .font(FiloFont.title)
                 .foregroundStyle(FiloTheme.textPrimary)
-            Text(message)
+            Text(displayMessage)
                 .font(FiloFont.body)
                 .foregroundStyle(FiloTheme.textSecondary)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: 340)
+                .frame(maxWidth: 380)
             HStack(spacing: 10) {
-                Button("开启完全磁盘访问…") {
-                    SecurityScopeManager.shared.openFullDiskAccessSettings()
+                if isArchiveFailure {
+                    if tab.canGoUp {
+                        Button("返回所在目录") {
+                            tab.goUp()
+                        }
+                        .filoButton(prominent: true)
+                    }
+                    if let archiveURL = tab.location.archiveInfo?.archiveURL {
+                        Button("在访达中显示") {
+                            FileOperations.revealInFinder([archiveURL])
+                        }
+                        .filoButton()
+                    }
+                    Button("重试") {
+                        tab.reload(preservingSelection: false)
+                    }
+                    .filoButton()
+                } else {
+                    if isPermissionFailure {
+                        Button("开启完全磁盘访问…") {
+                            SecurityScopeManager.shared.openFullDiskAccessSettings()
+                        }
+                        .filoButton(prominent: true)
+                    } else if tab.canGoUp {
+                        Button("返回上一级") {
+                            tab.goUp()
+                        }
+                        .filoButton(prominent: true)
+                    }
+                    Button("重试") {
+                        tab.reload(preservingSelection: false)
+                    }
+                    .filoButton()
                 }
-                .filoButton(prominent: true)
-                Button("重试") {
-                    tab.reload(preservingSelection: false)
-                }
-                .filoButton()
             }
         }
         .padding(26)

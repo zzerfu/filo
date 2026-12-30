@@ -11,6 +11,7 @@ struct TabBarView: View {
     @ObservedObject var tabManager: TabManager
     @ObservedObject var settings: AppSettings
     var embeddedInCard: Bool = true
+    var onOpenDiskAnalysis: (() -> Void)? = nil
     let onDropFilesToTab: ([URL], URL, Bool) -> Void
 
     @Namespace private var tabGlassNamespace
@@ -184,20 +185,26 @@ struct TabBarView: View {
                         .help("新建标签页 (⌘T)")
 
                         if let capacityBytes = activeAvailableCapacity {
-                            HStack(spacing: 4) {
-                                Image(systemName: "internaldrive")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(.secondary)
-                                Text("可用 \(FileFormatting.formatSize(capacityBytes))")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                    .monospacedDigit()
-                                    .lineLimit(1)
+                            Button {
+                                onOpenDiskAnalysis?()
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "internaldrive")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.secondary)
+                                    Text("可用 \(FileFormatting.formatSize(capacityBytes))")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(.secondary)
+                                        .monospacedDigit()
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 10)
+                                .frame(height: DesignTokens.liquidGlassTabBarHeight)
+                                .contentShape(Capsule())
                             }
-                            .padding(.horizontal, 10)
-                            .frame(height: DesignTokens.liquidGlassTabBarHeight)
-                            .filoGlassCapsule(interactive: false)
-                            .help("当前磁盘可用容量")
+                            .buttonStyle(FiloJellyButtonStyle(scaleDown: 0.94))
+                            .filoGlassCapsule(interactive: true)
+                            .help("点击打开磁盘空间分析")
                         }
                     }
                 }
@@ -221,19 +228,25 @@ struct TabBarView: View {
                     .help("新建标签页 (⌘T)")
 
                     if let capacityBytes = activeAvailableCapacity {
-                        HStack(spacing: 4) {
-                            Image(systemName: "internaldrive")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(FiloTheme.textTertiary)
-                            Text("可用 \(FileFormatting.formatSize(capacityBytes))")
-                                .font(.system(size: 11.5, weight: .regular))
-                                .foregroundStyle(FiloTheme.textTertiary)
-                                .monospacedDigit()
-                                .lineLimit(1)
+                        Button {
+                            onOpenDiskAnalysis?()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "internaldrive")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(FiloTheme.textTertiary)
+                                Text("可用 \(FileFormatting.formatSize(capacityBytes))")
+                                    .font(.system(size: 11.5, weight: .regular))
+                                    .foregroundStyle(FiloTheme.textTertiary)
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 4)
+                            .contentShape(RoundedRectangle(cornerRadius: FiloTheme.radiusControl, style: .continuous))
                         }
-                        .padding(.leading, 4)
-                        .padding(.trailing, 4)
-                        .help("当前磁盘可用容量")
+                        .buttonStyle(FiloHeaderButtonStyle())
+                        .help("点击打开磁盘空间分析")
                     }
                 }
                 .padding(.horizontal, 10)

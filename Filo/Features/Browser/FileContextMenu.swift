@@ -104,6 +104,7 @@ final class FileContextMenuBuilder: NSObject {
                 menu.addItem(sortItem)
             }
 
+            addItem(menu, title: "分析当前目录空间…", action: #selector(handleAnalyzeCurrentDirectory))
             addItem(menu, title: "显示简介", action: #selector(handleShowInfo), keyEquivalent: "i", modifiers: [.command])
             return menu
         }
@@ -230,6 +231,11 @@ final class FileContextMenuBuilder: NSObject {
                     addItem(menu, title: folderCount >= 2 ? "对比这两个文件夹…" : "文件夹对比同步…", action: #selector(handleCompareFolders))
                 }
 
+            case .analyzeDiskUsage:
+                if let single, single.isDirectory, single.url != nil {
+                    addItem(menu, title: "分析磁盘占用…", action: #selector(handleAnalyzeDiskUsage))
+                }
+
             case .duplicate:
                 if allDisk {
                     addItem(menu, title: "复制副本", action: #selector(handleDuplicate))
@@ -334,6 +340,12 @@ final class FileContextMenuBuilder: NSObject {
         if let single = items.first { actions.openCustomFolderIcon(single) }
     }
     @objc private func handleCompareFolders() { actions.openFolderCompare(items) }
+    @objc private func handleAnalyzeDiskUsage() {
+        actions.openDiskAnalysis(items.first?.url)
+    }
+    @objc private func handleAnalyzeCurrentDirectory() {
+        actions.openDiskAnalysis(nil)
+    }
     @objc private func handleDuplicate() { actions.duplicateItems(items) }
     @objc private func handleTrash() { actions.trashItems(items) }
     @objc private func handleShowInfo() { actions.showInfo(items) }

@@ -18,7 +18,9 @@ Filo 是一款 macOS 本地优先的开源文件浏览器，内置 **极简卡�
 - **内置 7-Zip 全格式归档引擎**：统一格式注册表与有界魔数检测、流式 `7zz` 浏览、分卷识别、GBK 解码切换、加密归档内联解锁，以及解压路径穿越/炸弹/空间预检安全防护
 - **Android OTA `payload.bin` 解析器**：原生解析 `CrAU` v2 清单并支持从 STORED OTA `.zip` 零拷贝读取，提取 `RAW` / `BZ2` / `XZ` / `ZSTD` / `ZERO` 分区镜像并校验 SHA-256
 - **刘海暂存与隔空投送**：鼠标悬停或拖拽到刘海/顶部中央展开（全屏应用仅在呼出顶部状态栏时显示），内置「暂存区 / 下载 / 隔空投送」三栏
-- **全本地与隐私安全**：索引、搜索、预览与文件操作均在本机完成，后台异步 I/O 支持实时进度、取消与 `⌘Z` / `⇧⌘Z` 撤销重做
+- **Rust 并行实时体积统计与磁盘分析**：内置零外部依赖 Rust 静态库（`filo-disk-rs`），通过 macOS `getattrlistbulk(2)` 多线程高速扫描实现列表/预览/简介实时文件夹与 `.app` 体积统计（支持按大小排序、硬链接去重与稀疏文件识别），以及交互式**旭日图 / 矩形树图 / 大文件排行**磁盘空间分析器
+- **大镜像与原始文件安全预览防护**：内置 `PreviewSafetyPolicy` 对虚拟机磁盘（如 460 GB OrbStack `data.img.raw`、`.vmdk`、`.qcow2`）、非文件系统 `.img`（如 `swap.img`）及超大图像/PDF 进行魔数与体积拦截，彻底避免系统解码器与 QuickLook 卡死
+- **全本地与隐私安全**：索引、搜索、磁盘分析、预览与文件操作均在本机完成，后台异步 I/O 支持实时进度、取消与 `⌘Z` / `⇧⌘Z` 撤销重做
 
 > 本项目为独立开源作品，灵感来自日常文件管理场景；不复制任何现有产品的素材、界面资源或商标。
 
@@ -53,7 +55,8 @@ Filo 是一款 macOS 本地优先的开源文件浏览器，内置 **极简卡�
 - **桌面收纳 & 自定义文件夹图标**：按类别收纳桌面、为文件夹定制颜色/符号/图片图标
 
 ### 效率与临时存取
-- **闪电搜索**：本地增量索引 `LocalFileIndex`（`upsert/move/remove`），支持 `ext:` / `size:` / `in:` / `tag:` / `content:` 表达式；从侧边栏气泡动画弹出；回车/双击/主按钮默认在 Filo 新标签页打开，次按钮支持「在访达中打开」
+- **闪电搜索**：本地增量索引 `LocalFileIndex`（`upsert/move/remove`），支持 `ext:` / `size:` / `in:` / `tag:` / `content:` 表达式；弹窗自动跟随当前活跃的 Filo 主窗口居中打开；回车/双击/主按钮默认在 Filo 新标签页打开，次按钮支持「在访达中打开」
+- **实时文件夹体积统计与磁盘空间分析**：由 Rust 多线程 `getattrlistbulk(2)` 引擎驱动，列表/预览/简介实时显示文件夹与 `.app` 体积并支持按大小排序；独立可调尺寸磁盘分析窗口提供 **旭日图 / 矩形树图 / 大文件排行**（支持分类、最小体积、未修改时间筛选与关键词检索），配套 GPU 分层零重绘与磁吸弹簧高光联动动画，支持逐层下钻、快速查看、在 Filo 中定位与安全移到废纸篓实时扣减
 - **文件浮窗与暂存区**：在 Filo 内悬停或从任意应用拖拽到刘海 / 顶部中央即可展开（无外框透明阴影，全屏应用仅在呼出顶部状态栏时显示），包含「暂存区 / 下载 / 隔空投送」三栏；选中文件后隔空投送按钮呈蓝色高亮；支持整批堆叠拖拽、剪贴板粘贴为文件（带悬停说明）
 - **后台文件操作与音效**：复制/移动/副本/废纸篓均在后台异步执行，支持同名冲突选择「替换 / 保留两者 / 取消」、实时进度条、取消、复制/移动/废纸篓完整 macOS 原生访达音效，以及异步安全 `⌘Z` / `⇧⌘Z` 撤销重做（与文本编辑态隔离）
 
@@ -63,6 +66,7 @@ Filo 是一款 macOS 本地优先的开源文件浏览器，内置 **极简卡�
 | --- | --- | --- |
 | 定位 | 纯粹的 macOS 文件浏览器 | 聚焦浏览、预览、搜索、标签/分屏、暂存与 7-Zip 压缩解压，不做图片/PDF 编辑器 |
 | 界面 | SwiftUI + AppKit + Liquid Glass | macOS 14+，适配 macOS 26 原生 `glassEffect`、`GlassEffectContainer` 与弹性弹簧动画 |
+| 磁盘分析引擎 | Rust（`filo-disk-rs` 静态库）+ C-ABI | 零外部依赖，多线程 `getattrlistbulk(2)` 批量系统调用、硬链接去重、稀疏/iCloud 识别与紧凑二进制树序列化 |
 | 压缩引擎 | 内置 `7zz`（7-Zip）+ 系统 `zip` / `tar` | `build-app.sh` 自动打包并独立签名至 `Contents/Helpers/7zz` |
 | 预览 | QuickLook / `QLThumbnailGenerator` / PDFKit / AVKit / WebKit | 图标网格带 64 MB 有界缩略图缓存与复用取消 |
 | 搜索 | 自建本地索引 `LocalFileIndex` | 全本地遍历与增量维护，支持文件名与文本/PDF 内容检索 |
@@ -75,22 +79,26 @@ Filo/
 ├── Package.swift
 ├── Filo/
 │   ├── App/                   # 应用入口、菜单命令 (AppCommands)、撤销控制器 (FileUndoController)
-│   ├── Core/                  # FiloCore 库：文件操作、安全作用域、统一格式注册表、ArchiveBackend/7zz、DMG 挂载、Payload 解析、闪电搜索、对比/重命名引擎
+│   ├── CFiloDiskRust/         # Rust 磁盘分析引擎的 C-ABI 桥接模块
+│   ├── Core/                  # FiloCore 库：文件操作、安全作用域、统一格式注册表、ArchiveBackend/7zz、DMG 挂载、Payload 解析、Rust 磁盘分析桥接、安全预览策略、闪电搜索、对比/重命名引擎
 │   ├── Features/
-│   │   ├── Browser/           # 列表(圆角分组选中/拉框多选/无断层斑马纹)/图标视图、右键菜单、路径栏、地址栏、简介面板
+│   │   ├── Browser/           # 列表(圆角分组选中/拉框多选/无断层斑马纹/实时文件夹体积)/图标视图、右键菜单、路径栏、地址栏、简介面板
 │   │   ├── Operations/        # 后台文件操作协调器 (FileOperationCoordinator) 与系统音效反馈
 │   │   ├── Tabs/              # 标签页模型、TabManager、自适应标签栏、12 种动画分屏容器
 │   │   ├── Preview/           # 超级预览检查器、QuickLook、HTML 本地资源预览、有界 LRU 归档缓存
 │   │   ├── Search/            # 闪电搜索气泡面板与全局热键
-│   │   ├── Tools/             # 7-Zip 压缩、Payload 解析提取、批量重命名、对比同步、桌面收纳、网络位置
+│   │   ├── Tools/             # 磁盘空间分析(旭日图/矩形树图/大文件)、7-Zip 压缩、Payload 解析提取、批量重命名、对比同步、桌面收纳、网络位置
 │   │   ├── Floating/          # 刘海/顶部中央文件浮窗、暂存区与隔空投送
 │   │   ├── Sidebar/           # 侧边栏收藏(磁吸卡片拖拽排序)、iCloud、外接/网络卷(含一键推出)与标签
 │   │   └── Settings/          # 设置界面
 │   ├── UI/                    # 设计系统 (Liquid Glass/弹簧曲线)、气泡面板 (BubblePanel)、MainWindowView
 │   └── Resources/             # Info.plist
+├── Rust/
+│   └── filo-disk-rs/          # 零外部依赖 Rust 多线程 getattrlistbulk 磁盘分析与文件夹体积核心
 ├── Scripts/
-│   ├── build-app.sh           # 构建、嵌入 7zz 并签名 build/Filo.app（支持 --release / --sandbox / --no-bump / --test）
-│   ├── test.sh                # 运行单元测试
+│   ├── build-app.sh           # 编译 Rust、构建 Swift、嵌入 7zz 并签名 build/Filo.app（支持 --release / --sandbox / --no-bump / --test）
+│   ├── build-rust.sh          # 编译并测试 Rust 静态库 libfilo_disk_rs.a
+│   ├── test.sh                # 运行 Rust 与 Swift 全部单元测试
 │   └── generate-icon.swift    # 生成 AppIcon.icns
 ├── Tests/FiloTests/           # FiloCore 单元测试
 ├── PRIORITY.md                # 功能路线图与完成状态
@@ -119,7 +127,7 @@ Filo/
 ./Scripts/test.sh
 ```
 
-> 若仅安装了 CommandLineTools（无完整 Xcode）且系统 SDK 为 macOS 27.x，`Scripts/build-app.sh` 与 `Scripts/test.sh` 会自动探测并切换到已安装的 `MacOSX26.*.sdk` 与 `TestingMacros` 插件目录；打包脚本也会自动查找 Homebrew 安装的 `sevenzip`（`7zz`）并签名嵌入到 `Contents/Helpers/7zz`。
+> 本地构建需安装 Swift（CommandLineTools 或 Xcode）及 Rust 工具链（`cargo` / `rustc`）。若仅安装了 CommandLineTools（无完整 Xcode）且系统 SDK 为 macOS 27.x，`Scripts/build-app.sh` 与 `Scripts/test.sh` 会自动探测并切换到已安装的 `MacOSX26.*.sdk` 与 `TestingMacros` 插件目录；打包脚本也会自动编译 `Rust/filo-disk-rs` 并查找 Homebrew 安装的 `sevenzip`（`7zz`）签名嵌入到 `Contents/Helpers/7zz`。
 
 ## 安装提示
 

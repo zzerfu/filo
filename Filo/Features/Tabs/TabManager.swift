@@ -440,25 +440,40 @@ public final class TabManager: ObservableObject {
         }
     }
 
-    /// Reloads only tabs/panes whose current directory, archive parent, or tag view could be affected.
+    /// Reloads only tabs/panes whose current directory, archive parent, or tag view could be affected,
+    /// and refreshes live folder sizes on any ancestor directory tabs.
     public func reloadTabs(affectedDirectories directories: [URL]) {
         let targetPaths = Set(directories.map { $0.standardizedFileURL.path })
         guard !targetPaths.isEmpty else { return }
+        FolderSizeService.shared.invalidate(ancestorsOf: directories)
 
         var seen = Set<UUID>()
         for tab in tabs + paneTabs where seen.insert(tab.id).inserted {
-            let shouldReload: Bool
             switch tab.location {
             case .directory(let url):
-                shouldReload = targetPaths.contains(url.standardizedFileURL.path) || tab.isSearchActive
+                let tabPath = url.standardizedFileURL.path
+                if targetPaths.contains(tabPath) || tab.isSearchActive {
+                    tab.reload(preservingSelection: true)
+                } else {
+                    let prefix = tabPath == "/" ? "/" : (tabPath + "/")
+                    if targetPaths.contains(where: { $0.hasPrefix(prefix) }) {
+                        tab.refreshFolderSizes()
+                    }
+                }
             case .archive(let archiveURL, _):
-                shouldReload = targetPaths.contains(archiveURL.deletingLastPathComponent().standardizedFileURL.path)
+                if targetPaths.contains(archiveURL.deletingLastPathComponent().standardizedFileURL.path) {
+                    tab.reload(preservingSelection: true)
+                }
             case .tag:
-                shouldReload = true
-            }
-            if shouldReload {
                 tab.reload(preservingSelection: true)
             }
+        }
+    }
+
+    public func refreshFolderSizesForAllTabs() {
+        var seen = Set<UUID>()
+        for tab in tabs + paneTabs where seen.insert(tab.id).inserted {
+            tab.refreshFolderSizes()
         }
     }
 

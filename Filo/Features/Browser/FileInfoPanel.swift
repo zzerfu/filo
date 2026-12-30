@@ -6,10 +6,13 @@ struct FileInfoPanel: View {
     let item: FileItem
     let onRename: (String) -> Void
     let onToggleTag: (FinderTag) -> Void
+    var onAnalyzeDisk: ((URL) -> Void)? = nil
     let onClose: () -> Void
 
     @State private var editedName: String = ""
     @State private var childCount: Int?
+    @State private var folderSize: FolderSizeSnapshot?
+    @State private var sizeTask: Task<Void, Never>?
     @State private var archiveSummary: ArchiveSummary?
     @State private var permissions: String = "--"
 
@@ -56,8 +59,21 @@ struct FileInfoPanel: View {
                         infoRow("解压后大小", FileFormatting.formatUnsignedSize(info.uncompressedSize))
                         infoRow("压缩后大小", FileFormatting.formatUnsignedSize(info.compressedSize))
                         infoRow("加密状态", info.isEncrypted ? "已加密" : "未加密")
-                    } else if let childCount, item.isNavigableFolder {
-                        infoRow("包含项目", "\(childCount) 项")
+                    } else if item.isDirectory {
+                        if let folderSize {
+                            let sizeText = FileFormatting.formatSize(folderSize.sizeBytes)
+                            infoRow("总大小", folderSize.isPartial ? "正在计算 \(sizeText)…" : sizeText)
+                            if abs(folderSize.allocatedBytes - folderSize.logicalBytes) > 4096 {
+                                infoRow("磁盘占用", FileFormatting.formatSize(folderSize.allocatedBytes))
+                                infoRow("逻辑大小", FileFormatting.formatSize(folderSize.logicalBytes))
+                            }
+                            infoRow("包含内容", "\(folderSize.fileCount) 个文件，\(folderSize.folderCount) 个子文件夹")
+                        } else {
+                            infoRow("总大小", "正在计算…")
+                        }
+                        if let childCount, item.isNavigableFolder {
+                            infoRow("直接子项", "\(childCount) 项")
+                        }
                     } else {
                         infoRow("大小", FileFormatting.formatSize(item.fileSize))
                     }
@@ -120,6 +136,13 @@ struct FileInfoPanel: View {
                         FileOperations.revealInFinder([url])
                     }
                     .filoButton()
+                    if item.isDirectory, let onAnalyzeDisk {
+                        Button("磁盘分析…") {
+                            onClose()
+                            onAnalyzeDisk(url)
+                        }
+                        .filoButton()
+                    }
                 }
                 Button("拷贝路径") {
                     FileClipboard.shared.copyText(item.fullPath)
@@ -145,14 +168,21 @@ struct FileInfoPanel: View {
             editedName = item.name
             loadExtraDetails()
         }
+        .onDisappear {
+            sizeTask?.cancel()
+        }
     }
 
     private var sizeValue: String {
         if let archiveSummary {
             return FileFormatting.formatUnsignedSize(archiveSummary.totalCompressedSize)
         }
-        if item.isNavigableFolder, let childCount {
-            return "\(childCount)"
+        if item.isDirectory {
+            if let folderSize {
+                let formatted = FileFormatting.formatSize(folderSize.sizeBytes)
+                return folderSize.isPartial ? "\(formatted)…" : formatted
+            }
+            return "计算中…"
         }
         return FileFormatting.formatSize(item.fileSize)
     }
@@ -161,8 +191,13 @@ struct FileInfoPanel: View {
         if let archiveSummary {
             return "\(archiveSummary.fileCount) 个文件 · 归档"
         }
-        if item.isNavigableFolder, childCount != nil {
-            return "项 · 文件夹"
+        if item.isDirectory {
+            if let folderSize {
+                return "\(folderSize.fileCount) 个文件 · \(item.kindDescription)"
+            }
+            if let childCount {
+                return "\(childCount) 项 · \(item.kindDescription)"
+            }
         }
         return item.kindDescription
     }
@@ -184,11 +219,20 @@ struct FileInfoPanel: View {
     private func loadExtraDetails() {
         guard let url = item.url else { return }
         permissions = FileOperations.posixPermissionsString(for: url)
-        if item.isNavigableFolder {
-            Task.detached {
-                let count = FileOperations.countDirectChildren(in: url)
-                await MainActor.run {
-                    self.childCount = count
+        if item.isDirectory {
+            sizeTask?.cancel()
+            sizeTask = FolderSizeService.shared.calculatePriority(
+                url: url,
+                scopeManager: SecurityScopeManager.shared
+            ) { snapshot in
+                self.folderSize = snapshot
+            }
+            if item.isNavigableFolder {
+                Task.detached {
+                    let count = FileOperations.countDirectChildren(in: url)
+                    await MainActor.run {
+                        self.childCount = count
+                    }
                 }
             }
         } else if item.isBrowseableArchive && !item.isDmg {

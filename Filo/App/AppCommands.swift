@@ -273,11 +273,14 @@ struct AppCommands: Commands {
             Toggle("显示隐藏文件", isOn: $settings.showHiddenFiles)
                 .keyboardShortcut(".", modifiers: [.command, .shift])
             Toggle("将文件夹保留在顶部", isOn: $settings.foldersFirst)
+            Toggle("实时计算文件夹大小", isOn: $settings.calculateFolderSizes)
         }
 
         CommandMenu("工具") {
             Button("闪电搜索…") { postTool("lightningSearch") }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
+            Button("磁盘空间分析…") { postTool("diskAnalysis") }
+                .keyboardShortcut("d", modifiers: [.command, .option])
 
             Divider()
 

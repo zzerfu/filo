@@ -128,6 +128,7 @@ struct SidebarView: View {
     let onOpenDesktopOrganizer: (NSPoint) -> Void
     let onOpenNetworkConnect: (NSPoint) -> Void
     let onOpenLightningSearch: (NSPoint) -> Void
+    let onOpenDiskAnalysis: () -> Void
     let onToggleFloatingShelf: () -> Void
     let onImportFinderFavorites: () -> Void
     let onFavoritesChanged: (String) -> Void
@@ -404,6 +405,9 @@ struct SidebarView: View {
             Section("工作台") {
                 liquidGlassSidebarActionButton(title: "闪电搜索", systemImage: "bolt.circle") {
                     onOpenLightningSearch(BubbleToolPanelController.sidebarAnchorPoint())
+                }
+                liquidGlassSidebarActionButton(title: "磁盘分析", systemImage: "chart.pie") {
+                    onOpenDiskAnalysis()
                 }
                 liquidGlassSidebarActionButton(title: "桌面收纳", systemImage: "square.grid.3x3.topleft.filled") {
                     onOpenDesktopOrganizer(BubbleToolPanelController.sidebarAnchorPoint())
@@ -775,6 +779,9 @@ struct SidebarView: View {
             VStack(spacing: 2) {
                 SidebarSourceRow(title: "闪电搜索", systemImage: "bolt.circle", isActive: false) {
                     onOpenLightningSearch(BubbleToolPanelController.sidebarAnchorPoint())
+                }
+                SidebarSourceRow(title: "磁盘分析", systemImage: "chart.pie", isActive: false) {
+                    onOpenDiskAnalysis()
                 }
                 SidebarSourceRow(title: "桌面收纳", systemImage: "square.grid.3x3.topleft.filled", isActive: false) {
                     onOpenDesktopOrganizer(BubbleToolPanelController.sidebarAnchorPoint())

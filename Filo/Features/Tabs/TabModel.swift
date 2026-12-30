@@ -41,6 +41,9 @@ public final class BrowserTab: ObservableObject, Identifiable {
     /// Built-in installer layout of the mounted DMG this tab is browsing (nil for normal folders).
     /// Kept while the volume stays mounted; cleared once the volume is detached.
     @Published public var dmgLayout: DmgVolumeLayout?
+    /// Real-time calculated sizes for visible directories and packages (keyed by standardized path).
+    @Published public private(set) var folderSizes: [String: FolderSizeSnapshot] = [:]
+    @Published public private(set) var folderSizeRevision: UInt64 = 0
 
     private struct DisplayedItemsCacheKey: Equatable {
         let isSearch: Bool
@@ -48,10 +51,12 @@ public final class BrowserTab: ObservableObject, Identifiable {
         let sortField: SortField?
         let sortOrder: FileSortOrder?
         let foldersFirst: Bool?
+        let sizeSortRevision: UInt64
     }
 
     private var itemsRevision: UInt64 = 0
     private var searchRevision: UInt64 = 0
+    private var sizeSortRevision: UInt64 = 0
     private var cachedDisplayedKey: DisplayedItemsCacheKey?
     private var cachedDisplayedItems: [FileItem] = []
 
@@ -64,12 +69,17 @@ public final class BrowserTab: ObservableObject, Identifiable {
         hasher.combine(settings?.sortField)
         hasher.combine(settings?.sortOrder)
         hasher.combine(settings?.foldersFirst)
+        if settings?.sortField == .size {
+            hasher.combine(sizeSortRevision)
+        }
         return hasher.finalize()
     }
 
     private var directoryMonitor: DirectoryMonitor?
     private var loadTask: Task<Void, Never>?
     private var searchTask: Task<Void, Never>?
+    private var pendingSizeResortTask: Task<Void, Never>?
+    private let sizeBatchToken = UUID()
     private weak var settings: AppSettings?
     private weak var scopeManager: SecurityScopeManager?
 
@@ -89,8 +99,11 @@ public final class BrowserTab: ObservableObject, Identifiable {
         self.directoryMonitor = DirectoryMonitor { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if self.location.isDirectory && self.searchQuery.trimmingCharacters(in: .whitespaces).isEmpty {
-                    self.reload(preservingSelection: true)
+                if case .directory(let dirURL) = self.location {
+                    FolderSizeService.shared.invalidate(ancestorsOf: [dirURL])
+                    if self.searchQuery.trimmingCharacters(in: .whitespaces).isEmpty {
+                        self.reload(preservingSelection: true)
+                    }
                 }
             }
         }
@@ -118,12 +131,14 @@ public final class BrowserTab: ObservableObject, Identifiable {
 
     public var displayedItems: [FileItem] {
         let activeSearch = isSearchActive
+        let sortField = settings?.sortField
         let key = DisplayedItemsCacheKey(
             isSearch: activeSearch,
             revision: activeSearch ? searchRevision : itemsRevision,
-            sortField: settings?.sortField,
+            sortField: sortField,
             sortOrder: settings?.sortOrder,
-            foldersFirst: settings?.foldersFirst
+            foldersFirst: settings?.foldersFirst,
+            sizeSortRevision: sortField == .size ? sizeSortRevision : 0
         )
         if cachedDisplayedKey == key {
             return cachedDisplayedItems
@@ -131,11 +146,16 @@ public final class BrowserTab: ObservableObject, Identifiable {
         let base = activeSearch ? searchResults : items
         let sorted: [FileItem]
         if let settings {
+            let sizesMap = folderSizes
             sorted = FileItem.sort(
                 base,
                 by: settings.sortField,
                 order: settings.sortOrder,
-                foldersFirst: settings.foldersFirst
+                foldersFirst: settings.foldersFirst,
+                sizeOverride: settings.sortField == .size ? { item in
+                    guard item.isDirectory, let url = item.url else { return nil }
+                    return sizesMap[url.standardizedFileURL.path]?.sizeBytes
+                } : nil
             )
         } else {
             sorted = base
@@ -199,6 +219,8 @@ public final class BrowserTab: ObservableObject, Identifiable {
 
     public func reload(preservingSelection: Bool = true) {
         loadTask?.cancel()
+        pendingSizeResortTask?.cancel()
+        FolderSizeService.shared.cancelBatch(token: sizeBatchToken)
         errorMessage = nil
         let showHidden = settings?.showHiddenFiles ?? false
         let currentLocation = location
@@ -235,13 +257,15 @@ public final class BrowserTab: ObservableObject, Identifiable {
                     self.items = loaded
                     if self.settings?.sortField == sortField,
                        self.settings?.sortOrder == sortOrder,
-                       self.settings?.foldersFirst == foldersFirst {
+                       self.settings?.foldersFirst == foldersFirst,
+                       sortField != .size {
                         self.cachedDisplayedKey = DisplayedItemsCacheKey(
                             isSearch: false,
                             revision: self.itemsRevision,
                             sortField: sortField,
                             sortOrder: sortOrder,
-                            foldersFirst: foldersFirst
+                            foldersFirst: foldersFirst,
+                            sizeSortRevision: 0
                         )
                         self.cachedDisplayedItems = loaded
                     }
@@ -250,6 +274,7 @@ public final class BrowserTab: ObservableObject, Identifiable {
                     self.selectedItemIDs = previousSelection.intersection(validIDs)
                     self.errorMessage = nil
                     self.maybeLoadExternalDmgLayout(for: url)
+                    self.refreshFolderSizes()
                 case .failure(let error):
                     self.items = []
                     self.errorMessage = error.localizedDescription
@@ -287,6 +312,8 @@ public final class BrowserTab: ObservableObject, Identifiable {
                 switch result {
                 case .success(let loaded):
                     self.items = loaded
+                    self.folderSizes.removeAll()
+                    self.folderSizeRevision &+= 1
                     if self.settings?.sortField == sortField,
                        self.settings?.sortOrder == sortOrder,
                        self.settings?.foldersFirst == foldersFirst {
@@ -295,7 +322,8 @@ public final class BrowserTab: ObservableObject, Identifiable {
                             revision: self.itemsRevision,
                             sortField: sortField,
                             sortOrder: sortOrder,
-                            foldersFirst: foldersFirst
+                            foldersFirst: foldersFirst,
+                            sizeSortRevision: 0
                         )
                         self.cachedDisplayedItems = loaded
                     }
@@ -453,9 +481,82 @@ public final class BrowserTab: ObservableObject, Identifiable {
         reload(preservingSelection: false)
     }
 
+    public func refreshFolderSizes() {
+        pendingSizeResortTask?.cancel()
+        let service = FolderSizeService.shared
+        service.cancelBatch(token: sizeBatchToken)
+
+        guard settings?.calculateFolderSizes == true else {
+            if !folderSizes.isEmpty {
+                folderSizes.removeAll()
+                folderSizeRevision &+= 1
+                if settings?.sortField == .size {
+                    sizeSortRevision &+= 1
+                }
+            }
+            return
+        }
+
+        let currentItems = isSearchActive ? searchResults : items
+        let directoryURLs = currentItems.compactMap { item -> URL? in
+            guard item.isDirectory, let url = item.url else { return nil }
+            return url.standardizedFileURL
+        }
+        guard !directoryURLs.isEmpty else {
+            if !folderSizes.isEmpty {
+                folderSizes.removeAll()
+                folderSizeRevision &+= 1
+            }
+            return
+        }
+
+        // Seed synchronously from cache so cached folders appear immediately without flicker.
+        var nextSizes: [String: FolderSizeSnapshot] = [:]
+        nextSizes.reserveCapacity(directoryURLs.count)
+        for url in directoryURLs {
+            let path = url.path
+            if let cached = service.cachedSize(forPath: path) {
+                nextSizes[path] = cached
+            }
+        }
+        folderSizes = nextSizes
+        folderSizeRevision &+= 1
+        if settings?.sortField == .size && !nextSizes.isEmpty {
+            sizeSortRevision &+= 1
+        }
+
+        service.scheduleBatch(
+            urls: directoryURLs,
+            token: sizeBatchToken,
+            scopeManager: scopeManager
+        ) { [weak self] path, snapshot in
+            guard let self else { return }
+            self.folderSizes[path] = snapshot
+            self.folderSizeRevision &+= 1
+            if self.settings?.sortField == .size {
+                self.scheduleSizeResort(immediate: !snapshot.isPartial)
+            }
+        }
+    }
+
+    private func scheduleSizeResort(immediate: Bool) {
+        pendingSizeResortTask?.cancel()
+        let delayNs: UInt64 = immediate ? 160_000_000 : 380_000_000
+        pendingSizeResortTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: delayNs)
+            guard !Task.isCancelled, let self else { return }
+            if self.settings?.sortField == .size {
+                self.sizeSortRevision &+= 1
+                self.objectWillChange.send()
+            }
+        }
+    }
+
     public func stopMonitoring() {
         loadTask?.cancel()
         searchTask?.cancel()
+        pendingSizeResortTask?.cancel()
+        FolderSizeService.shared.cancelBatch(token: sizeBatchToken)
         directoryMonitor?.stop()
     }
 
@@ -523,6 +624,7 @@ public final class BrowserTab: ObservableObject, Identifiable {
     deinit {
         loadTask?.cancel()
         searchTask?.cancel()
+        pendingSizeResortTask?.cancel()
         directoryMonitor?.stop()
     }
 }

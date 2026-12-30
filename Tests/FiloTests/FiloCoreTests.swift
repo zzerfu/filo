@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Testing
+import UniformTypeIdentifiers
 @testable import FiloCore
 
 @Suite("FiloCore Demo Tests")
@@ -1929,5 +1930,240 @@ struct FiloCoreTests {
             dirA.standardizedFileURL.path,
             missingTail
         ])
+    }
+
+    @Test("DiskAnalysisEngine scans nested hierarchy, deduplicates hard links, ignores symlink loops, and supports live removal")
+    func diskAnalysisEngineScanAndRemoval() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let fm = FileManager.default
+        let mediaDir = root.appendingPathComponent("Media", isDirectory: true)
+        let cacheDir = root.appendingPathComponent("Caches", isDirectory: true)
+        let docsDir = root.appendingPathComponent("Docs", isDirectory: true)
+        for dir in [mediaDir, cacheDir, docsDir] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+
+        let videoFile = mediaDir.appendingPathComponent("clip.mp4")
+        let archiveFile = root.appendingPathComponent("backup.zip")
+        let cacheFile = cacheDir.appendingPathComponent("index.dat")
+        let docFile = docsDir.appendingPathComponent("notes.swift")
+
+        try Data(repeating: 0xAA, count: 6000).write(to: videoFile)
+        try Data(repeating: 0xBB, count: 3500).write(to: archiveFile)
+        try Data(repeating: 0xCC, count: 2000).write(to: cacheFile)
+        try Data(repeating: 0xDD, count: 1000).write(to: docFile)
+
+        // Create a hard link to videoFile inside mediaDir (must NOT double-count 6000 bytes)
+        let hardLink = mediaDir.appendingPathComponent("clip-hardlink.mp4")
+        try fm.linkItem(at: videoFile, to: hardLink)
+
+        // Create a recursive symlink pointing back to root (must NOT loop or double-count)
+        let symlinkLoop = docsDir.appendingPathComponent("loop-root")
+        try fm.createSymbolicLink(at: symlinkLoop, withDestinationURL: root)
+
+        let sizeSnap = try DiskAnalysisEngine.computeFolderSize(at: root)
+        #expect(!sizeSnap.isPartial)
+        #expect(sizeSnap.sizeBytes == 12_500)
+        #expect(sizeSnap.folderCount == 3)
+
+        let result = DiskAnalysisEngine.scan(rootURL: root)
+        #expect(!result.wasCancelled)
+        #expect(result.rootNode.sizeBytes == 12_500)
+        #expect(result.rootNode.children.first?.name == "Media")
+        #expect(["clip.mp4", "clip-hardlink.mp4"].contains(result.largestFiles.first?.name ?? ""))
+        #expect(result.largestFiles.first?.sizeBytes == 6000)
+
+        // Category classification checks
+        let videoCat = result.categoryBreakdown.first(where: { $0.category == .video })
+        let cacheCat = result.categoryBreakdown.first(where: { $0.category == .cacheAndBuild })
+        let archiveCat = result.categoryBreakdown.first(where: { $0.category == .archiveAndImage })
+        let docCat = result.categoryBreakdown.first(where: { $0.category == .documentAndCode })
+        #expect(videoCat?.sizeBytes == 6000)
+        #expect(cacheCat?.sizeBytes == 2000)
+        #expect(archiveCat?.sizeBytes == 3500)
+        #expect(docCat?.sizeBytes == 1000)
+
+        // Breadcrumb lookup
+        let crumb = result.rootNode.breadcrumbPath(to: mediaDir.standardizedFileURL.path)
+        #expect(crumb?.map(\.name) == [root.lastPathComponent, "Media"])
+
+        // Live node removal deducts size & counts from root and prunes largestFiles
+        let afterRemoval = result.removingNode(id: mediaDir.standardizedFileURL.path)
+        #expect(afterRemoval.rootNode.sizeBytes == 6500)
+        #expect(afterRemoval.rootNode.node(forID: mediaDir.standardizedFileURL.path) == nil)
+        #expect(afterRemoval.largestFiles.first?.name == "backup.zip")
+    }
+
+    @Test("FolderSizeService seeds from analysis tree and invalidates ancestor chain selectively")
+    @MainActor
+    func folderSizeServiceSeedAndInvalidate() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let dirA = root.appendingPathComponent("Alpha", isDirectory: true)
+        let nested = dirA.appendingPathComponent("Sub", isDirectory: true)
+        let dirB = root.appendingPathComponent("Beta", isDirectory: true)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
+        try Data(repeating: 1, count: 1200).write(to: nested.appendingPathComponent("a.bin"))
+        try Data(repeating: 2, count: 800).write(to: dirB.appendingPathComponent("b.bin"))
+
+        let scan = DiskAnalysisEngine.scan(rootURL: root)
+        let service = FolderSizeService()
+        service.seed(from: scan.rootNode)
+
+        #expect(service.cachedSize(for: root)?.sizeBytes == 2000)
+        #expect(service.cachedSize(for: dirA)?.sizeBytes == 1200)
+        #expect(service.cachedSize(for: nested)?.sizeBytes == 1200)
+        #expect(service.cachedSize(for: dirB)?.sizeBytes == 800)
+
+        // Invalidating nested clears nested, dirA, and root, while preserving sibling dirB
+        service.invalidate(ancestorsOf: [nested])
+        #expect(service.cachedSize(for: nested) == nil)
+        #expect(service.cachedSize(for: dirA) == nil)
+        #expect(service.cachedSize(for: root) == nil)
+        #expect(service.cachedSize(for: dirB)?.sizeBytes == 800)
+    }
+
+    @Test("TreemapLayoutEngine produces non-overlapping proportional squarified tiles filling bounds")
+    func treemapSquarifiedLayoutInvariants() {
+        let bounds = CGRect(x: 0, y: 0, width: 600, height: 400)
+        let items: [(id: String, value: Int64)] = [
+            ("a", 600),
+            ("b", 300),
+            ("c", 200),
+            ("d", 100),
+            ("zero", 0)
+        ]
+        let rects = TreemapLayoutEngine.squarify(items: items, in: bounds)
+        #expect(rects.count == 4)
+
+        let totalArea = rects.reduce(0.0) { $0 + Double($1.rect.width * $1.rect.height) }
+        #expect(abs(totalArea - Double(bounds.width * bounds.height)) < 1.0)
+
+        // Verify area proportionality for largest tile (600 / 1200 = 50%)
+        let rectA = rects.first(where: { $0.id == "a" })!
+        let areaA = Double(rectA.rect.width * rectA.rect.height)
+        #expect(abs(areaA - 120_000.0) < 1.0)
+
+        // Verify every tile stays within bounds and doesn't overlap siblings
+        for i in rects.indices {
+            let r1 = rects[i].rect
+            #expect(r1.minX >= bounds.minX - 0.1 && r1.maxX <= bounds.maxX + 0.1)
+            #expect(r1.minY >= bounds.minY - 0.1 && r1.maxY <= bounds.maxY + 0.1)
+            for j in (i + 1)..<rects.count {
+                let intersection = r1.intersection(rects[j].rect)
+                #expect(intersection.isNull || intersection.width < 0.1 || intersection.height < 0.1)
+            }
+        }
+    }
+
+    @Test("FileItem.sort respects sizeOverride for live folder size ordering and AppSettings persists calculateFolderSizes")
+    @MainActor
+    func folderSizeSortingAndSettingsPersistence() {
+        let smallDir = FileItem(
+            id: "/tmp/small", source: .disk(URL(fileURLWithPath: "/tmp/small")),
+            name: "small", displayName: "small",
+            isDirectory: true, fileSize: nil, modificationDate: nil,
+            creationDate: nil, kindDescription: "文件夹", contentTypeIdentifier: nil, parentPath: "/tmp"
+        )
+        let bigDir = FileItem(
+            id: "/tmp/big", source: .disk(URL(fileURLWithPath: "/tmp/big")),
+            name: "big", displayName: "big",
+            isDirectory: true, fileSize: nil, modificationDate: nil,
+            creationDate: nil, kindDescription: "文件夹", contentTypeIdentifier: nil, parentPath: "/tmp"
+        )
+        let midFile = FileItem(
+            id: "/tmp/mid.bin", source: .disk(URL(fileURLWithPath: "/tmp/mid.bin")),
+            name: "mid.bin", displayName: "mid.bin",
+            isDirectory: false, fileSize: 500, modificationDate: nil,
+            creationDate: nil, kindDescription: "文稿", contentTypeIdentifier: nil, parentPath: "/tmp"
+        )
+
+        let liveSizes: [String: Int64] = ["/tmp/small": 100, "/tmp/big": 5000]
+        let sorted = FileItem.sort(
+            [smallDir, midFile, bigDir],
+            by: .size,
+            order: .descending,
+            foldersFirst: false,
+            sizeOverride: { item in
+                guard item.isDirectory, let path = item.url?.standardizedFileURL.path else { return nil }
+                return liveSizes[path]
+            }
+        )
+        #expect(sorted.map(\.name) == ["big", "mid.bin", "small"])
+
+        let suiteName = "app.filo.tests.foldersize.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.calculateFolderSizes == true)
+        settings.calculateFolderSizes = false
+        let reloaded = AppSettings(defaults: defaults)
+        #expect(reloaded.calculateFolderSizes == false)
+        #expect(reloaded.contextMenuOrder.contains(.analyzeDiskUsage))
+    }
+
+    @Test("PreviewSafetyPolicy blocks VM/raw disk images like data.img.raw while allowing genuine camera RAW and streaming video")
+    func previewSafetyPolicyGuardsLargeAndRawImages() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // 1. OrbStack-style 460 GB data.img.raw (non-camera raw disk image) must NEVER decode as image, QuickLook, or thumbnail
+        let fakeOrbRaw = root.appendingPathComponent("data.img.raw")
+        try Data(repeating: 0x00, count: 256).write(to: fakeOrbRaw)
+        let hugeSize: Int64 = 494_385_775_104
+        #expect(PreviewSafetyPolicy.isDiskOrRawImageFile(fileName: "data.img.raw", fileSize: hugeSize, url: fakeOrbRaw))
+        #expect(!PreviewSafetyPolicy.canDecodeAsImage(url: fakeOrbRaw, fileName: "data.img.raw", fileSize: hugeSize, contentType: .rawImage))
+        #expect(!PreviewSafetyPolicy.canUseQuickLook(url: fakeOrbRaw, fileName: "data.img.raw", fileSize: hugeSize, contentType: .rawImage))
+        #expect(!PreviewSafetyPolicy.canGenerateThumbnail(url: fakeOrbRaw, fileName: "data.img.raw", fileSize: hugeSize, contentType: .rawImage))
+
+        // 2. Small non-camera .raw dump (lacking TIFF/EXIF/RW2/RAF magic) must also be rejected as image/QuickLook
+        let dumpRaw = root.appendingPathComponent("firmware.raw")
+        try Data([0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02, 0x03, 0x04]).write(to: dumpRaw)
+        #expect(PreviewSafetyPolicy.isDiskOrRawImageFile(fileName: "firmware.raw", fileSize: 8, url: dumpRaw))
+        #expect(!PreviewSafetyPolicy.canDecodeAsImage(url: dumpRaw, fileName: "firmware.raw", fileSize: 8, contentType: .rawImage))
+
+        // 3. Genuine small camera .raw file with TIFF little-endian magic (II*\0) under 80 MB IS allowed
+        let cameraRaw = root.appendingPathComponent("DSC0001.raw")
+        try Data([0x49, 0x49, 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00]).write(to: cameraRaw)
+        #expect(!PreviewSafetyPolicy.isDiskOrRawImageFile(fileName: "DSC0001.raw", fileSize: 12_000_000, url: cameraRaw))
+        #expect(PreviewSafetyPolicy.canDecodeAsImage(url: cameraRaw, fileName: "DSC0001.raw", fileSize: 12_000_000, contentType: .rawImage))
+        #expect(PreviewSafetyPolicy.canUseQuickLook(url: cameraRaw, fileName: "DSC0001.raw", fileSize: 12_000_000, contentType: .rawImage))
+
+        // 4. Virtual disk formats (.qcow2, .vmdk, .img, .iso) are always blocked from QuickLook/thumbnails
+        for ext in ["qcow2", "vmdk", "vhd", "img", "iso", "sparseimage"] {
+            let name = "disk.\(ext)"
+            #expect(PreviewSafetyPolicy.isDiskOrRawImageFile(fileName: name, fileSize: 1024))
+            #expect(!PreviewSafetyPolicy.canUseQuickLook(url: nil, fileName: name, fileSize: 1024, contentType: nil))
+            #expect(!PreviewSafetyPolicy.canGenerateThumbnail(url: nil, fileName: name, fileSize: 1024, contentType: nil))
+        }
+
+        // 5. Large streaming video (e.g. 4 GB .mp4) remains allowed for QuickLook & thumbnails, while 120 MB PNG is blocked
+        #expect(PreviewSafetyPolicy.canUseQuickLook(url: nil, fileName: "movie.mp4", fileSize: 4_000_000_000, contentType: .mpeg4Movie))
+        #expect(!PreviewSafetyPolicy.canDecodeAsImage(url: nil, fileName: "huge.png", fileSize: 120_000_000, contentType: .png))
+        #expect(!PreviewSafetyPolicy.canLoadPDF(fileSize: 300_000_000))
+        #expect(PreviewSafetyPolicy.canLoadPDF(fileSize: 12_000_000))
+
+        // 6. Non-filesystem Linux swap.img (1 GiB or small without filesystem magic) is NOT auto-browsed as an archive
+        let swapImg = root.appendingPathComponent("swap.img")
+        try Data(repeating: 0x00, count: 4096).write(to: swapImg)
+        let swapItem = FileItem(
+            id: swapImg.path,
+            source: .disk(swapImg),
+            name: "swap.img",
+            displayName: "swap.img",
+            isDirectory: false,
+            fileSize: 1_073_741_824,
+            modificationDate: nil,
+            creationDate: nil,
+            kindDescription: "磁盘文件系统镜像",
+            contentTypeIdentifier: nil,
+            parentPath: root.path
+        )
+        #expect(!PreviewSafetyPolicy.canAutoBrowseArchive(for: swapItem))
     }
 }

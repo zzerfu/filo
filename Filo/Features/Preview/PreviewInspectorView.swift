@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import AVKit
 import FiloCore
+import ImageIO
 import PDFKit
 import Quartz
 import QuickLookThumbnailing
@@ -19,6 +20,7 @@ private enum LoadedPreviewContent {
     case quickLookView(URL)
     case archiveSummary(ArchiveSummary, otaPayload: PayloadManifest?)
     case dmgPreview
+    case safeSummary(title: String, detail: String, allocatedBytes: Int64?, logicalBytes: Int64?)
     case payloadSummary(PayloadManifest, sourceURL: URL)
     case folderSummary(childCount: Int, sampleNames: [String])
     case thumbnail(NSImage)
@@ -34,6 +36,8 @@ struct PreviewInspectorView: View {
     @State private var loadedContent: LoadedPreviewContent = .loading
     @State private var showMarkdownSource = false
     @State private var loadTask: Task<Void, Never>?
+    @State private var activeFolderSize: FolderSizeSnapshot?
+    @State private var folderSizeTask: Task<Void, Never>?
 
     private var selectedItems: [FileItem] {
         tab.selectedItems
@@ -70,6 +74,7 @@ struct PreviewInspectorView: View {
         }
         .onDisappear {
             loadTask?.cancel()
+            folderSizeTask?.cancel()
         }
     }
 
@@ -91,7 +96,7 @@ struct PreviewInspectorView: View {
                 return .archive(archiveURL: info.archiveURL, innerPath: info.innerPath)
             }
         }
-        if item.isBrowseableArchive && !item.isDmg, let url = item.url {
+        if PreviewSafetyPolicy.canAutoBrowseArchive(for: item), let url = item.url {
             return .archive(archiveURL: url, innerPath: "")
         }
         return nil
@@ -138,8 +143,10 @@ struct PreviewInspectorView: View {
                         .controlSize(.small)
                         .filoButton()
 
-                        if item.url != nil {
+                        if let url = item.url {
                             Menu {
+                                Button("分析磁盘占用…", systemImage: "chart.pie") { actions.openDiskAnalysis(url) }
+                                Divider()
                                 Button("拷贝", systemImage: "doc.on.doc") { actions.copyItems([item]) }
                                 Button("重命名", systemImage: "pencil") { actions.beginRename(item) }
                                 Button("拷贝路径", systemImage: "link") { actions.copyPath([item]) }
@@ -215,6 +222,17 @@ struct PreviewInspectorView: View {
             }
             return text
         }
+        if item.isNavigableFolder, let url = item.url {
+            let snap = activeFolderSize ?? tab.folderSizes[url.standardizedFileURL.path]
+            if let snap {
+                let formatted = FileFormatting.formatSize(snap.sizeBytes)
+                if snap.isPartial {
+                    return "统计中 \(formatted)… · \(snap.fileCount) 个文件"
+                }
+                return "\(formatted) · \(snap.fileCount) 个文件，\(snap.folderCount) 个子文件夹"
+            }
+            return "正在统计文件夹体积…"
+        }
         if case .folderSummary(let count, _) = loadedContent {
             return "\(count) 个项目 · \(FileFormatting.formatDate(item.modificationDate))"
         }
@@ -251,8 +269,19 @@ struct PreviewInspectorView: View {
                             }
                         }
 
+                        let displaySizeText: String = {
+                            if item.isDirectory, let url = item.url {
+                                if let snap = activeFolderSize ?? tab.folderSizes[url.standardizedFileURL.path] {
+                                    let formatted = FileFormatting.formatSize(snap.sizeBytes)
+                                    return snap.isPartial ? "\(formatted)…" : formatted
+                                }
+                                return "计算中…"
+                            }
+                            return FileFormatting.formatSize(item.fileSize)
+                        }()
+
                         FiloMetric(
-                            value: FileFormatting.formatSize(item.fileSize),
+                            value: displaySizeText,
                             label: item.kindDescription,
                             compact: true
                         )
@@ -527,6 +556,28 @@ struct PreviewInspectorView: View {
                 .filoButton(prominent: true)
             }
             .padding(16)
+
+        case .safeSummary(let title, let detail, let allocatedBytes, let logicalBytes):
+            VStack(spacing: 10) {
+                Image(nsImage: item.icon(size: 56))
+                    .resizable()
+                    .frame(width: 56, height: 56)
+                Text(title)
+                    .font(FiloFont.title)
+                    .foregroundStyle(FiloTheme.textPrimary)
+                if let alloc = allocatedBytes, let logical = logicalBytes, logical > 0, abs(alloc - logical) > 1_048_576 {
+                    Text("磁盘实际占用 \(FileFormatting.formatSize(alloc)) · 逻辑大小 \(FileFormatting.formatSize(logical))")
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(FiloTheme.accent)
+                        .multilineTextAlignment(.center)
+                }
+                Text(detail)
+                    .font(FiloFont.caption)
+                    .foregroundStyle(FiloTheme.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 240)
+            }
+            .padding(16)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
         case .payloadSummary(let manifest, let sourceURL):
@@ -790,7 +841,24 @@ struct PreviewInspectorView: View {
     }
 
     private func multiSelectionPreview(_ items: [FileItem]) -> some View {
-        let totalSize = items.compactMap(\.fileSize).reduce(0, +)
+        var totalSize: Int64 = 0
+        var hasUnsizedFolders = false
+        for item in items {
+            if let fileSize = item.fileSize {
+                totalSize += fileSize
+            } else if item.isDirectory, let url = item.url {
+                let path = url.standardizedFileURL.path
+                if let snap = tab.folderSizes[path] ?? FolderSizeService.shared.cachedSize(forPath: path) {
+                    totalSize += snap.sizeBytes
+                    if snap.isPartial { hasUnsizedFolders = true }
+                } else {
+                    hasUnsizedFolders = true
+                }
+            }
+        }
+        let metricText = hasUnsizedFolders
+            ? "\(FileFormatting.formatSize(totalSize))+"
+            : FileFormatting.formatSize(totalSize)
         return VStack(spacing: 14) {
             Spacer()
             ZStack {
@@ -804,7 +872,7 @@ struct PreviewInspectorView: View {
             .frame(height: 80)
 
             FiloMetric(
-                value: FileFormatting.formatSize(totalSize),
+                value: metricText,
                 label: "总大小 · 已选中 \(items.count) 个项目"
             )
 
@@ -845,6 +913,16 @@ struct PreviewInspectorView: View {
                 .font(FiloFont.caption)
                 .foregroundStyle(FiloTheme.textSecondary)
                 .multilineTextAlignment(.center)
+            if let dirURL = currentLocation.directoryURL {
+                Button {
+                    actions.openDiskAnalysis(dirURL)
+                } label: {
+                    Label("分析当前目录空间", systemImage: "chart.pie")
+                }
+                .controlSize(.small)
+                .filoButton()
+                .padding(.top, 4)
+            }
             Spacer()
         }
         .padding(20)
@@ -875,10 +953,29 @@ struct PreviewInspectorView: View {
     private func reloadPreview() {
         loadTask?.cancel()
         loadTask = nil
+        folderSizeTask?.cancel()
+        folderSizeTask = nil
+        activeFolderSize = nil
         if showMarkdownSource {
             showMarkdownSource = false
         }
         guard let item = activeItem else { return }
+
+        if item.isDirectory, let url = item.url {
+            let path = url.standardizedFileURL.path
+            if let existing = tab.folderSizes[path] ?? FolderSizeService.shared.cachedSize(forPath: path), !existing.isPartial {
+                activeFolderSize = existing
+            } else {
+                folderSizeTask = FolderSizeService.shared.calculatePriority(
+                    url: url,
+                    scopeManager: SecurityScopeManager.shared
+                ) { snapshot in
+                    guard activeItem?.id == item.id else { return }
+                    activeFolderSize = snapshot
+                }
+            }
+        }
+
         if inspectableContainerLocation(for: item) != nil {
             return
         }
@@ -927,21 +1024,6 @@ private enum PreviewLoader {
             return .dmgPreview
         }
 
-        if item.isBrowseableArchive {
-            return await Task.detached(priority: .userInitiated) {
-                do {
-                    let summary = try ArchiveBackendManager.shared.summary(from: url)
-                    var otaPayload: PayloadManifest?
-                    if item.isBrowseableZip && PayloadParser.findPayloadEntryInZip(archiveURL: url) != nil {
-                        otaPayload = try? PayloadParser.inspect(url: url)
-                    }
-                    return .archiveSummary(summary, otaPayload: otaPayload)
-                } catch {
-                    return .error(error.localizedDescription)
-                }
-            }.value
-        }
-
         if item.isPayloadFileOnDisk() {
             return await Task.detached(priority: .userInitiated) {
                 do {
@@ -953,13 +1035,55 @@ private enum PreviewLoader {
             }.value
         }
 
+        if item.isBrowseableArchive {
+            if PreviewSafetyPolicy.canAutoBrowseArchive(for: item) {
+                return await Task.detached(priority: .userInitiated) {
+                    do {
+                        let summary = try ArchiveBackendManager.shared.summary(from: url)
+                        var otaPayload: PayloadManifest?
+                        if item.isBrowseableZip && PayloadParser.findPayloadEntryInZip(archiveURL: url) != nil {
+                            otaPayload = try? PayloadParser.inspect(url: url)
+                        }
+                        return .archiveSummary(summary, otaPayload: otaPayload)
+                    } catch {
+                        return .error(error.localizedDescription)
+                    }
+                }.value
+            } else {
+                let sizes = PreviewSafetyPolicy.allocatedAndLogicalSize(for: url)
+                let hasValidMagic = ArchiveFormatRegistry.shared.detectMagicFormat(at: url) != nil
+                return .safeSummary(
+                    title: hasValidMagic ? "大型磁盘文件系统镜像" : "原始 / 虚拟磁盘镜像",
+                    detail: hasValidMagic
+                        ? "镜像体积超过 512 MB 自动预览上限，已跳过自动展开；如需浏览请右键选择「在 Filo 中浏览镜像」"
+                        : "该镜像不包含可直接展开的文件系统目录结构（如虚拟机交换文件或裸磁盘镜像），无法直接预览内部内容",
+                    allocatedBytes: sizes?.allocated,
+                    logicalBytes: sizes?.logical
+                )
+            }
+        }
+
+        // Guard against VM disk images & non-camera `.raw` files (e.g. OrbStack 460 GB data.img.raw)
+        // BEFORE checking UTType.image / QuickLook, since macOS maps `.raw` to Panasonic Camera RAW.
+        if PreviewSafetyPolicy.isDiskOrRawImageFile(fileName: item.name, fileSize: item.fileSize, url: url) {
+            let sizes = PreviewSafetyPolicy.allocatedAndLogicalSize(for: url)
+            return .safeSummary(
+                title: "磁盘 / 原始镜像文件",
+                detail: "为避免系统图像解码器与 QuickLook 读取大镜像导致卡死，已跳过自动预览",
+                allocatedBytes: sizes?.allocated,
+                logicalBytes: sizes?.logical
+            )
+        }
+
         let ut = item.contentType
         if item.pathExtension == "html" || item.pathExtension == "htm" || item.pathExtension == "svg" {
             let isSVG = item.pathExtension == "svg"
             return await Task.detached(priority: .userInitiated) {
                 do {
-                    let data = try Data(contentsOf: url)
-                    let markup = decodeText(data.prefix(maxTextBytes * 2))
+                    let handle = try FileHandle(forReadingFrom: url)
+                    defer { try? handle.close() }
+                    let data = (try handle.read(upToCount: maxTextBytes * 2)) ?? Data()
+                    let markup = decodeText(data)
                     return .web(
                         htmlOrSVG: markup,
                         fileURL: isSVG ? nil : url,
@@ -973,17 +1097,33 @@ private enum PreviewLoader {
         }
 
         if ut?.conforms(to: .image) == true {
+            guard PreviewSafetyPolicy.canDecodeAsImage(for: item) else {
+                let sizes = PreviewSafetyPolicy.allocatedAndLogicalSize(for: url)
+                return .safeSummary(
+                    title: "大型图像文件",
+                    detail: "图像体积超过 80 MB 安全预览上限，已跳过直接内存解码以保持流畅",
+                    allocatedBytes: sizes?.allocated,
+                    logicalBytes: sizes?.logical
+                )
+            }
             return await Task.detached(priority: .userInitiated) {
-                guard let image = NSImage(contentsOf: url) else {
+                guard let (image, dims) = decodeSafePreviewImage(url: url, fileSize: item.fileSize) else {
                     return .error("无法解码图片")
                 }
-                let rep = image.representations.first
-                let dims = rep.map { "\($0.pixelsWide) × \($0.pixelsHigh) 像素" } ?? ""
                 return .image(image, dimensions: dims)
             }.value
         }
 
         if ut?.conforms(to: .pdf) == true || item.pathExtension == "pdf" {
+            guard PreviewSafetyPolicy.canLoadPDF(fileSize: item.fileSize, url: url) else {
+                let sizes = PreviewSafetyPolicy.allocatedAndLogicalSize(for: url)
+                return .safeSummary(
+                    title: "大型 PDF 文档",
+                    detail: "文档体积超过 200 MB，已跳过侧栏自动加载，可双击使用系统应用打开",
+                    allocatedBytes: sizes?.allocated,
+                    logicalBytes: sizes?.logical
+                )
+            }
             return await Task.detached(priority: .userInitiated) {
                 guard let doc = PDFDocument(url: url) else {
                     return .error("无法打开 PDF 文件")
@@ -1013,21 +1153,60 @@ private enum PreviewLoader {
             }.value
         }
 
+        if !PreviewSafetyPolicy.canUseQuickLook(for: item) {
+            let sizes = PreviewSafetyPolicy.allocatedAndLogicalSize(for: url)
+            return .safeSummary(
+                title: item.kindDescription,
+                detail: "文件体积较大，已跳过系统 QuickLook 自动解析以保持系统流畅",
+                allocatedBytes: sizes?.allocated,
+                logicalBytes: sizes?.logical
+            )
+        }
+
         if officeAndRichExtensions.contains(item.pathExtension) || !item.isPackage {
             return .quickLookView(url)
         }
 
-        // System QuickLook thumbnail fallback
-        let req = QLThumbnailGenerator.Request(
-            fileAt: url,
-            size: CGSize(width: 480, height: 480),
-            scale: 2.0,
-            representationTypes: .all
-        )
-        if let rep = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: req) {
-            return .thumbnail(rep.nsImage)
+        if PreviewSafetyPolicy.canGenerateThumbnail(for: item) {
+            let req = QLThumbnailGenerator.Request(
+                fileAt: url,
+                size: CGSize(width: 480, height: 480),
+                scale: 2.0,
+                representationTypes: .all
+            )
+            if let rep = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: req) {
+                return .thumbnail(rep.nsImage)
+            }
         }
         return .thumbnail(item.icon(size: 128))
+    }
+
+    /// Decodes preview images via ImageIO with bounded thumbnailing so large high-MP photos don't spike RAM.
+    private static func decodeSafePreviewImage(url: URL, fileSize: Int64?) -> (NSImage, String)? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+            return nil
+        }
+        let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let pw = (props?[kCGImagePropertyPixelWidth] as? Int) ?? 0
+        let ph = (props?[kCGImagePropertyPixelHeight] as? Int) ?? 0
+        let dims = (pw > 0 && ph > 0) ? "\(pw) × \(ph) 像素" : ""
+
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: 1600
+        ]
+        if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+            let nsImage = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+            return (nsImage, dims)
+        }
+        if (fileSize ?? 0) <= 16 * 1024 * 1024, let fallback = NSImage(contentsOf: url) {
+            let rep = fallback.representations.first
+            let fallbackDims = dims.isEmpty ? (rep.map { "\($0.pixelsWide) × \($0.pixelsHigh) 像素" } ?? "") : dims
+            return (fallback, fallbackDims)
+        }
+        return nil
     }
 
     private static func loadArchiveEntry(item: FileItem, archiveURL: URL, innerPath: String) async -> LoadedPreviewContent {

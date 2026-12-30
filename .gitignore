@@ -8,6 +8,7 @@
 .swiftpm/
 build/
 DerivedData/
+Rust/filo-disk-rs/target/
 
 # Xcode user state
 *.xcuserstate

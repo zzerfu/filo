@@ -95,6 +95,7 @@ struct SettingsView: View {
                     Text("图标大小")
                 }
                 Toggle("将文件夹保留在顶部", isOn: $settings.foldersFirst)
+                Toggle("实时计算文件夹大小", isOn: $settings.calculateFolderSizes)
                 Toggle("显示隐藏文件", isOn: $settings.showHiddenFiles)
                 Toggle("显示标签栏", isOn: $settings.showTabBar)
                 Toggle("显示路径栏", isOn: $settings.showPathBar)

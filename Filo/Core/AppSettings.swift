@@ -89,6 +89,10 @@ public final class AppSettings: ObservableObject {
         didSet { defaults.set(showPreviewInspector, forKey: keyPrefix + "showPreviewInspector") }
     }
 
+    @Published public var calculateFolderSizes: Bool {
+        didSet { defaults.set(calculateFolderSizes, forKey: keyPrefix + "calculateFolderSizes") }
+    }
+
     @Published public var searchScope: SearchScope {
         didSet { save(searchScope, for: "searchScope") }
     }
@@ -196,6 +200,7 @@ public final class AppSettings: ObservableObject {
         self.showStatusBar = defaults.object(forKey: prefix + "showStatusBar") as? Bool ?? true
         self.showTabBar = defaults.object(forKey: prefix + "showTabBar") as? Bool ?? true
         self.showPreviewInspector = defaults.object(forKey: prefix + "showPreviewInspector") as? Bool ?? true
+        self.calculateFolderSizes = defaults.object(forKey: prefix + "calculateFolderSizes") as? Bool ?? true
         self.searchScope = Self.load(SearchScope.self, key: prefix + "searchScope", from: defaults) ?? .currentFolder
         self.restoreTabsOnLaunch = defaults.object(forKey: prefix + "restoreTabsOnLaunch") as? Bool ?? true
         self.savedTabs = Self.load([CodableTabSnapshot].self, key: prefix + "savedTabs", from: defaults) ?? []
@@ -378,6 +383,7 @@ public final class AppSettings: ObservableObject {
         showStatusBar = true
         showTabBar = true
         showPreviewInspector = true
+        calculateFolderSizes = true
         searchScope = .currentFolder
         restoreTabsOnLaunch = true
         splitLayout = .single

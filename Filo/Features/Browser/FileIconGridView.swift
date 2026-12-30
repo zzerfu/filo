@@ -706,8 +706,8 @@ final class FiloIconCollectionItem: NSCollectionViewItem {
             tagStack.addArrangedSubview(FiloTagDotView(color: tag.nsColor, diameter: 8, borderWidth: 0.7))
         }
 
-        // Load real Finder-style QuickLook thumbnails with bounded NSCache and reuse cancellation.
-        if let url = item.url, !item.isDirectory {
+        // Load real Finder-style QuickLook thumbnails with bounded NSCache, safety guard, and reuse cancellation.
+        if let url = item.url, !item.isDirectory, PreviewSafetyPolicy.canGenerateThumbnail(for: item) {
             let requestEdge = max(64, iconSize - 12)
             let pixelBucket = Int((requestEdge / 16.0).rounded() * 16.0)
             let scale = view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0

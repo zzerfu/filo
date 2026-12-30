@@ -57,6 +57,8 @@ fi
 if [[ "${RUN_TESTS}" -eq 1 ]]; then
   echo "==> Running unit tests..."
   bash "${ROOT_DIR}/Scripts/test.sh"
+else
+  bash "${ROOT_DIR}/Scripts/build-rust.sh"
 fi
 
 echo "==> Building Filo (${CONFIG})..."

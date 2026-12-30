@@ -755,6 +755,9 @@ public final class ArchiveFormatRegistry: @unchecked Sendable {
         if head.count >= 6, head.matches([0x2D, 0x6C, 0x68], at: 2) { // -lh (lzh)
             return descriptorByID["lzh"]
         }
+        if head.startsWith([0x3A, 0xFF, 0x26, 0xED]) { // Android sparse image (.simg/.img)
+            return descriptorByID["img"]
+        }
         if head.count >= 11, head.matches([0x4E, 0x54, 0x46, 0x53, 0x20, 0x20, 0x20, 0x20], at: 3) {
             return descriptorByID["img"]
         }

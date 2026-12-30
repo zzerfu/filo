@@ -1,5 +1,9 @@
 // swift-tools-version: 5.10
+import Foundation
 import PackageDescription
+
+let packageDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().path
+let rustLibDir = "\(packageDir)/Rust/filo-disk-rs/target/release"
 
 let package = Package(
     name: "Filo",
@@ -12,7 +16,13 @@ let package = Package(
     ],
     targets: [
         .target(
+            name: "CFiloDiskRust",
+            path: "Filo/CFiloDiskRust",
+            publicHeadersPath: "include"
+        ),
+        .target(
             name: "FiloCore",
+            dependencies: ["CFiloDiskRust"],
             path: "Filo/Core",
             linkerSettings: [
                 .linkedFramework("AppKit"),
@@ -20,7 +30,8 @@ let package = Package(
                 .linkedFramework("PDFKit"),
                 .linkedLibrary("compression"),
                 .linkedLibrary("z"),
-                .linkedLibrary("bz2")
+                .linkedLibrary("bz2"),
+                .unsafeFlags(["-L\(rustLibDir)", "-lfilo_disk_rs"])
             ]
         ),
         .executableTarget(
@@ -29,6 +40,7 @@ let package = Package(
             path: "Filo",
             exclude: [
                 "Core",
+                "CFiloDiskRust",
                 "App/Filo.entitlements",
                 "Resources/Info.plist"
             ],

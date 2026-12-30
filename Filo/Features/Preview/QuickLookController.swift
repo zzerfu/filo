@@ -13,6 +13,7 @@ final class QuickLookController: NSObject, QLPreviewPanelDataSource, QLPreviewPa
     private var lastItemIDs: [String] = []
     private var fallbackIcons: [String: NSImage] = [:]
     private var activeAnchorProvider: SourceAnchorProvider?
+    var onBlockedPreview: ((String) -> Void)?
 
     func registerAnchorProvider(_ provider: SourceAnchorProvider?) {
         activeAnchorProvider = provider
@@ -41,18 +42,25 @@ final class QuickLookController: NSObject, QLPreviewPanelDataSource, QLPreviewPa
         if let anchorProvider {
             activeAnchorProvider = anchorProvider
         }
-        let ids = items.map(\.id)
+        let safeItems = items.filter { PreviewSafetyPolicy.canUseQuickLook(for: $0) }
+        guard !safeItems.isEmpty else {
+            if let first = items.first {
+                onBlockedPreview?(PreviewSafetyPolicy.blockedPreviewMessage(for: first))
+            }
+            return
+        }
+        let ids = safeItems.map(\.id)
 
         // Snapshot icons immediately so the zoom animation always has a crisp transition image.
         var iconMap: [String: NSImage] = [:]
-        for item in items {
+        for item in safeItems {
             iconMap[item.id] = item.icon(size: 128)
         }
 
         Task {
             var resolved: [URL] = []
             var mapping: [String: String] = [:]
-            for item in items {
+            for item in safeItems {
                 switch item.source {
                 case .disk(let url):
                     resolved.append(url)
@@ -91,13 +99,18 @@ final class QuickLookController: NSObject, QLPreviewPanelDataSource, QLPreviewPa
               !items.isEmpty else {
             return
         }
-        let diskURLs = items.compactMap(\.url)
-        if diskURLs.count == items.count && !diskURLs.isEmpty {
-            lastItemIDs = items.map(\.id)
+        let safeItems = items.filter { PreviewSafetyPolicy.canUseQuickLook(for: $0) }
+        guard !safeItems.isEmpty else {
+            panel.orderOut(nil)
+            return
+        }
+        let diskURLs = safeItems.compactMap(\.url)
+        if diskURLs.count == safeItems.count && !diskURLs.isEmpty {
+            lastItemIDs = safeItems.map(\.id)
             previewURLs = diskURLs
             var mapping: [String: String] = [:]
             var iconMap: [String: NSImage] = [:]
-            for item in items {
+            for item in safeItems {
                 if let url = item.url {
                     mapping[url.standardizedFileURL.path] = item.id
                 }

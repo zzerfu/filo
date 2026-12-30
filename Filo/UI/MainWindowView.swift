@@ -107,6 +107,9 @@ struct MainWindowView: View {
         .onChange(of: settings.showHiddenFiles) { _, _ in
             tabManager.reloadAllTabs()
         }
+        .onChange(of: settings.calculateFolderSizes) { _, _ in
+            tabManager.refreshFolderSizesForAllTabs()
+        }
         .onChange(of: activeTab.selectedItemIDs) { _, _ in
             QuickLookController.shared.updateSelectionIfVisible(items: activeTab.selectedItems)
         }
@@ -123,6 +126,9 @@ struct MainWindowView: View {
                     if let url = item.url {
                         infoItem = FileItem.fromDiskURL(url)
                     }
+                },
+                onAnalyzeDisk: { url in
+                    openDiskAnalysisTool(url: url)
                 },
                 onClose: { infoItem = nil }
             )
@@ -169,6 +175,9 @@ struct MainWindowView: View {
                     },
                     onOpenLightningSearch: { anchor in
                         LightningSearchPanelController.shared.toggle(from: anchor)
+                    },
+                    onOpenDiskAnalysis: {
+                        openDiskAnalysisTool(url: activeTab.location.directoryURL)
                     },
                     onToggleFloatingShelf: { FloatingShelfController.shared.toggle(pinned: true) },
                     onImportFinderFavorites: importFinderFavorites,
@@ -262,6 +271,9 @@ struct MainWindowView: View {
                 onOpenLightningSearch: { anchor in
                     LightningSearchPanelController.shared.toggle(from: anchor)
                 },
+                onOpenDiskAnalysis: {
+                    openDiskAnalysisTool(url: activeTab.location.directoryURL)
+                },
                 onToggleFloatingShelf: { FloatingShelfController.shared.toggle(pinned: true) },
                 onImportFinderFavorites: importFinderFavorites,
                 onFavoritesChanged: { msg in fileOps.showToast(msg) }
@@ -296,6 +308,9 @@ struct MainWindowView: View {
                         tabManager: tabManager,
                         settings: settings,
                         embeddedInCard: false,
+                        onOpenDiskAnalysis: {
+                            openDiskAnalysisTool(url: activeTab.location.directoryURL)
+                        },
                         onDropFilesToTab: fileOps.handleDropFiles
                     )
                 }
@@ -639,6 +654,9 @@ struct MainWindowView: View {
         Button("闪电搜索…", systemImage: "bolt.circle") {
             LightningSearchPanelController.shared.toggle()
         }
+        Button("磁盘空间分析…", systemImage: "chart.pie") {
+            openDiskAnalysisTool(url: activeTab.selectedItems.first(where: { $0.isDirectory && $0.url != nil })?.url ?? activeTab.location.directoryURL)
+        }
         Divider()
         Button("批量重命名…", systemImage: "textformat.abc") {
             openBatchRenameTool(items: activeTab.selectedItems)
@@ -691,6 +709,7 @@ struct MainWindowView: View {
         }
         Divider()
         Toggle("将文件夹保留在顶部", isOn: $settings.foldersFirst)
+        Toggle("实时计算文件夹大小", isOn: $settings.calculateFolderSizes)
     }
 
     @ViewBuilder
@@ -800,6 +819,9 @@ struct MainWindowView: View {
                         tabManager: tabManager,
                         settings: settings,
                         embeddedInCard: true,
+                        onOpenDiskAnalysis: {
+                            openDiskAnalysisTool(url: activeTab.location.directoryURL)
+                        },
                         onDropFilesToTab: fileOps.handleDropFiles
                     )
                     Rectangle()
@@ -829,6 +851,9 @@ struct MainWindowView: View {
                         tabManager: tabManager,
                         settings: settings,
                         embeddedInCard: false,
+                        onOpenDiskAnalysis: {
+                            openDiskAnalysisTool(url: activeTab.location.directoryURL)
+                        },
                         onDropFilesToTab: fileOps.handleDropFiles
                     )
                 }
@@ -1083,6 +1108,9 @@ struct MainWindowView: View {
                 if let u = item.url { activeToolSheet = .customFolderIcon(u) }
             },
             openFolderCompare: openFolderCompareTool,
+            openDiskAnalysis: { targetURL in
+                openDiskAnalysisTool(url: targetURL ?? tab.location.directoryURL)
+            },
             addToTransit: { items in
                 let urls = items.compactMap(\.url)
                 guard !urls.isEmpty else { return }
@@ -1119,11 +1147,32 @@ struct MainWindowView: View {
         FloatingShelfController.shared.onOpenMainWindow = {
             NSApp.windows.first(where: { $0.canBecomeMain })?.makeKeyAndOrderFront(nil)
         }
+        DiskAnalysisWindowController.shared.onOpenInFilo = { url, newTab in
+            if newTab {
+                _ = tabManager.openNewTab(at: .directory(url), select: true)
+            } else {
+                activeTab.navigate(to: .directory(url))
+            }
+            FiloMainWindowRegistry.activeWindow()?.makeKeyAndOrderFront(nil)
+        }
+        DiskAnalysisWindowController.shared.onTrashCompleted = { urls in
+            let parents = urls.map { $0.deletingLastPathComponent() }
+            tabManager.reloadTabs(affectedDirectories: parents)
+        }
+        DiskAnalysisWindowController.shared.onScanCompleted = {
+            tabManager.refreshFolderSizesForAllTabs()
+        }
+        QuickLookController.shared.onBlockedPreview = { message in
+            fileOps.showToast(message)
+        }
     }
 
     private func handleToolCommand(_ kind: String) {
         switch kind {
         case "lightningSearch": LightningSearchPanelController.shared.toggle()
+        case "diskAnalysis":
+            let selectedFolder = activeTab.selectedItems.first(where: { $0.isDirectory && $0.url != nil })?.url
+            openDiskAnalysisTool(url: selectedFolder ?? activeTab.location.directoryURL)
         case "batchRename": openBatchRenameTool(items: activeTab.selectedItems)
         case "compress": openCompressTool(items: activeTab.selectedItems)
         case "payloadParser": openPayloadParserTool(items: activeTab.selectedItems)
@@ -1182,6 +1231,11 @@ struct MainWindowView: View {
     }
 
     // MARK: - Tool Launchers
+
+    private func openDiskAnalysisTool(url: URL?) {
+        let target = url ?? activeTab.location.directoryURL ?? FileManager.default.homeDirectoryForCurrentUser
+        DiskAnalysisWindowController.shared.open(rootURL: target)
+    }
 
     private func openBatchRenameTool(items: [FileItem]) {
         let selectedURLs = items.compactMap(\.url)

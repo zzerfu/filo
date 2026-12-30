@@ -349,7 +349,8 @@ public struct FileItem: Identifiable, Hashable, Sendable {
         _ items: [FileItem],
         by field: SortField,
         order: FileSortOrder,
-        foldersFirst: Bool = true
+        foldersFirst: Bool = true,
+        sizeOverride: ((FileItem) -> Int64?)? = nil
     ) -> [FileItem] {
         items.sorted { lhs, rhs in
             if foldersFirst && lhs.isNavigableFolder != rhs.isNavigableFolder {
@@ -369,8 +370,8 @@ public struct FileItem: Identifiable, Hashable, Sendable {
                 let rd = rhs.creationDate ?? .distantPast
                 comparison = ld.compare(rd)
             case .size:
-                let ls = lhs.fileSize ?? -1
-                let rs = rhs.fileSize ?? -1
+                let ls = sizeOverride?(lhs) ?? lhs.fileSize ?? -1
+                let rs = sizeOverride?(rhs) ?? rhs.fileSize ?? -1
                 if ls == rs {
                     comparison = .orderedSame
                 } else {

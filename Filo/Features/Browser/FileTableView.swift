@@ -6,6 +6,9 @@ struct FileTableView: NSViewRepresentable {
     let tabID: UUID
     let itemsRevision: Int
     let items: [FileItem]
+    let folderSizes: [String: FolderSizeSnapshot]
+    let folderSizeRevision: UInt64
+    let calculateFolderSizes: Bool
     @Binding var selection: Set<String>
     @Binding var pendingRenameID: String?
     let currentLocation: BrowserLocation
@@ -75,8 +78,8 @@ struct FileTableView: NSViewRepresentable {
 
         let sizeCol = NSTableColumn(identifier: .init("size"))
         sizeCol.headerCell = FiloTableHeaderCell(title: "大小", alignment: .right)
-        sizeCol.minWidth = 56
-        sizeCol.width = 76
+        sizeCol.minWidth = 64
+        sizeCol.width = 88
         sizeCol.sortDescriptorPrototype = NSSortDescriptor(key: SortField.size.rawValue, ascending: false)
 
         let kindCol = NSTableColumn(identifier: .init("kind"))
@@ -154,24 +157,37 @@ struct FileTableView: NSViewRepresentable {
             || coordinator.lastItemsRevision != itemsRevision
             || coordinator.cutPaths != cutPaths
             || themeChanged
+        let folderSizeChanged = coordinator.lastFolderSizeRevision != folderSizeRevision
+            || coordinator.lastCalculateFolderSizes != calculateFolderSizes
         coordinator.items = items
         coordinator.cutPaths = cutPaths
+        coordinator.folderSizes = folderSizes
+        coordinator.calculateFolderSizes = calculateFolderSizes
 
         if needsReload {
             coordinator.hasLoadedOnce = true
             coordinator.lastTabID = tabID
             coordinator.lastItemsRevision = itemsRevision
+            coordinator.lastFolderSizeRevision = folderSizeRevision
+            coordinator.lastCalculateFolderSizes = calculateFolderSizes
             coordinator.isSyncingSelection = true
             tableView.resetHover()
             tableView.reloadData()
             coordinator.syncTableSelection(to: selection)
             coordinator.isSyncingSelection = false
-        } else if !coordinator.isRenaming {
-            let currentTableIDs = coordinator.selectedIDsInTable()
-            if currentTableIDs != selection {
-                coordinator.isSyncingSelection = true
-                coordinator.syncTableSelection(to: selection)
-                coordinator.isSyncingSelection = false
+        } else {
+            if folderSizeChanged {
+                coordinator.lastFolderSizeRevision = folderSizeRevision
+                coordinator.lastCalculateFolderSizes = calculateFolderSizes
+                coordinator.refreshVisibleSizeCells(in: tableView)
+            }
+            if !coordinator.isRenaming {
+                let currentTableIDs = coordinator.selectedIDsInTable()
+                if currentTableIDs != selection {
+                    coordinator.isSyncingSelection = true
+                    coordinator.syncTableSelection(to: selection)
+                    coordinator.isSyncingSelection = false
+                }
             }
         }
 
@@ -213,10 +229,14 @@ struct FileTableView: NSViewRepresentable {
         var parent: FileTableView
         var items: [FileItem] = []
         var cutPaths: Set<String> = []
+        var folderSizes: [String: FolderSizeSnapshot] = [:]
+        var calculateFolderSizes: Bool = true
         weak var tableView: FiloNSTableView?
         var hasLoadedOnce = false
         var lastTabID: UUID?
         var lastItemsRevision: Int = 0
+        var lastFolderSizeRevision: UInt64 = 0
+        var lastCalculateFolderSizes: Bool = true
         var lastTheme: AppTheme?
         var isSyncingSelection = false
         var queuedRenameID: String?
@@ -283,8 +303,12 @@ struct FileTableView: NSViewRepresentable {
                 return cell
 
             case "size":
-                let cell = makeTextCell(tableView: tableView, id: "FiloSizeCell", alignment: .right, color: secondaryColor, isGlass: isGlass)
-                cell.textField?.stringValue = FileFormatting.formatSize(item.fileSize)
+                let sizeDisplay = formattedSize(for: item)
+                let color: NSColor = sizeDisplay.isCalculating
+                    ? (isGlass ? .tertiaryLabelColor : .filoTextTertiary)
+                    : secondaryColor
+                let cell = makeTextCell(tableView: tableView, id: "FiloSizeCell", alignment: .right, color: color, isGlass: isGlass)
+                cell.textField?.stringValue = sizeDisplay.text
                 cell.textField?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
                 cell.alphaValue = isCut ? 0.45 : 1.0
                 return cell
@@ -304,6 +328,50 @@ struct FileTableView: NSViewRepresentable {
 
             default:
                 return nil
+            }
+        }
+
+        private func formattedSize(for item: FileItem) -> (text: String, isCalculating: Bool) {
+            if !item.isDirectory {
+                return (FileFormatting.formatSize(item.fileSize), false)
+            }
+            if let url = item.url {
+                let path = url.standardizedFileURL.path
+                if let snap = folderSizes[path] {
+                    let formatted = FileFormatting.formatSize(snap.sizeBytes)
+                    return snap.isPartial ? ("\(formatted)…", true) : (formatted, false)
+                }
+                if calculateFolderSizes && FolderSizeService.shouldAutoCalculate(url: url) {
+                    return ("计算中…", true)
+                }
+            }
+            return (FileFormatting.formatSize(item.fileSize), false)
+        }
+
+        /// Updates only the size cells of currently visible folder rows in-place, avoiding full table reloads.
+        func refreshVisibleSizeCells(in tableView: NSTableView) {
+            let sizeColIdx = tableView.column(withIdentifier: .init("size"))
+            guard sizeColIdx >= 0 else { return }
+            let visibleRange = tableView.rows(in: tableView.visibleRect)
+            guard visibleRange.length > 0 else { return }
+            let isGlass = (parent.theme == .liquidGlass)
+            let secondaryColor: NSColor = isGlass ? .secondaryLabelColor : .filoTextSecondary
+            let tertiaryColor: NSColor = isGlass ? .tertiaryLabelColor : .filoTextTertiary
+
+            let start = max(0, visibleRange.location)
+            let end = min(items.count, visibleRange.location + visibleRange.length)
+            for row in start..<end {
+                let item = items[row]
+                guard item.isDirectory else { continue }
+                guard let cell = tableView.view(atColumn: sizeColIdx, row: row, makeIfNecessary: false) as? FiloTableCellView,
+                      let field = cell.textField else {
+                    continue
+                }
+                let display = formattedSize(for: item)
+                if field.stringValue != display.text {
+                    field.stringValue = display.text
+                }
+                field.textColor = display.isCalculating ? tertiaryColor : secondaryColor
             }
         }
 
